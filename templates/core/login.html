@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% from "macros.html" import field, card, primary %}
+{% block title %}Log in{% endblock %}
+{% block content %}
+<div class="{{ card }} max-w-sm mx-auto mt-16">
+    <h1 class="text-xl font-semibold mb-4">Log in</h1>
+    <form method="post" class="space-y-4">
+        {{ form.hidden_tag() }}
+        {{ field(form.email, type='email') }}
+        {{ field(form.password) }}
+        <button class="{{ primary }} w-full">Log in</button>
+    </form>
+</div>
+{% endblock %}

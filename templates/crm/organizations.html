@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "macros.html" import title, link, th, td, secondary %}
+{% block title %}Organizations{% endblock %}
+{% block content %}
+<div class="flex justify-between items-start">{{ title('Organizations') }}<a class="{{ secondary }}" href="{{ url_for('crm.organization_new') }}">Add organization</a></div>
+{% if organizations %}
+<div class="mt-4 bg-white border border-stone-200 rounded-lg overflow-x-auto"><table class="w-full">
+    <thead><tr><th class="{{ th }}">Name</th><th class="{{ th }}">Code</th><th class="{{ th }}">People</th></tr></thead>
+    <tbody>{% for o in organizations %}<tr>
+        <td class="{{ td }}"><a class="{{ link }}" href="{{ url_for('crm.organization_detail', organization_id=o.id) }}">{{ o.name }}</a></td>
+        <td class="{{ td }}">{{ o.code }}</td><td class="{{ td }}">{{ o.people|length }}</td>
+    </tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<p class="mt-4 text-stone-600">No organizations yet. You can also create one while adding a person.</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}CRM{% endblock %}</title>
+    {# Both files are served from here: no request leaves this computer. #}
+    <script src="{{ url_for('static', filename='tailwind.js') }}"></script>
+    <script src="{{ url_for('static', filename='htmx.min.js') }}"></script>
+</head>
+<body class="min-h-screen bg-stone-50 text-stone-900 text-sm">
+{% if current_user.is_authenticated %}
+<header class="bg-white border-b border-stone-200">
+    <div class="max-w-6xl mx-auto px-4 flex flex-wrap items-center gap-x-1 gap-y-2 py-3">
+        {% set area = request.path.split('/')[1] %}
+        {% for label, endpoint, prefix in [
+            ('Today', 'core.today_view', ''),
+            ('People', 'crm.person_list', 'people'),
+            ('Organizations', 'crm.organization_list', 'organizations'),
+            ('Campaigns', 'crm.campaign_list', 'campaigns'),
+            ('Import and export', 'crm.files', 'files'),
+            ('Privacy', 'privacy.index', 'privacy'),
+        ] %}
+        <a href="{{ url_for(endpoint) }}" {% if area == prefix %}aria-current="page"{% endif %}
+           class="px-3 py-1.5 rounded-md {{ 'bg-teal-50 text-teal-800 font-medium' if area == prefix else 'text-stone-600 hover:bg-stone-100' }}">{{ label }}</a>
+        {% endfor %}
+        <div class="ml-auto flex items-center gap-3">
+            <a href="{{ url_for('crm.person_new') }}" class="px-3 py-1.5 rounded-md bg-teal-700 text-white font-medium hover:bg-teal-800">Add person</a>
+            <form method="post" action="{{ url_for('core.logout') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="text-stone-500 hover:text-stone-800 cursor-pointer">Log out</button>
+            </form>
+        </div>
+    </div>
+</header>
+{% endif %}
+<main class="max-w-6xl mx-auto px-4 py-6">
+    {% for category, message in get_flashed_messages(with_categories=true) %}
+    <p role="status" class="mb-4 rounded-md px-4 py-2 border {{ 'bg-red-50 border-red-200 text-red-800' if category == 'error' else 'bg-teal-50 border-teal-200 text-teal-900' }}">{{ message }}</p>
+    {% endfor %}
+    {% block content %}{% endblock %}
+</main>
+</body>
+</html>

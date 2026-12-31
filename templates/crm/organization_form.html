@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% from "macros.html" import title, field, card, primary, secondary %}
+{% block title %}{{ 'Edit ' ~ organization.name if organization else 'Add organization' }}{% endblock %}
+{% block content %}
+{{ title('Edit ' ~ organization.name if organization else 'Add organization') }}
+<form method="post" class="mt-6 max-w-2xl {{ card }} space-y-4">
+    {{ form.hidden_tag() }}
+    {{ field(form.name) }}{{ field(form.code) }}{{ field(form.website) }}{{ field(form.address) }}{{ field(form.notes) }}
+    <div class="flex gap-3"><button class="{{ primary }}">Save</button><a class="{{ secondary }}" href="{{ url_for('crm.organization_list') }}">Cancel</a></div>
+</form>
+{% endblock %}

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% from "macros.html" import title, field, card, primary, secondary, th, td, link, csrf %}
+{% block title %}Privacy{% endblock %}
+{% block content %}
+{{ title('Privacy', 'People are only ever flagged. You decide what happens to them.') }}
+<div class="mt-6 grid gap-4 lg:grid-cols-2 items-start">
+    <section class="{{ card }}">
+        <h2 class="font-semibold mb-3">Review term</h2>
+        <form method="post" action="{{ url_for('privacy.index') }}" class="space-y-3">
+            {{ form.hidden_tag() }}
+            {{ field(form.prospect_review_days) }}
+            <button class="{{ primary }}">Save</button>
+        </form>
+        <p class="mt-4"><a class="{{ link }}" href="{{ url_for('crm.person_list', view='flagged') }}">See everyone flagged for review</a></p>
+    </section>
+    <section class="{{ card }}">
+        <h2 class="font-semibold">Is someone on the blocklist?</h2>
+        <p class="mb-3 text-stone-600">Entries are scrambled, so you can only find one by its email or phone number.</p>
+        <form method="post" action="{{ url_for('privacy.blocklist_check') }}" class="space-y-3">
+            {{ check_form.hidden_tag() }}
+            <div class="grid gap-3 sm:grid-cols-2">{{ field(check_form.email) }}{{ field(check_form.phone) }}</div>
+            <button class="{{ secondary }}">Check</button>
+        </form>
+        {% if found %}<p class="mt-3 text-red-800">Yes, entry {{ found.id }} from {{ found.added_on|day }}.</p>{% elif found is sameas false %}<p class="mt-3">No.</p>{% endif %}
+    </section>
+</div>
+<section class="{{ card }} mt-4">
+    <h2 class="font-semibold">Blocklist <span class="text-stone-500 font-normal">{{ entries|length }}</span></h2>
+    {% if entries %}
+    <table class="mt-3 w-full"><thead><tr><th class="{{ th }}">Entry</th><th class="{{ th }}">Added</th><th class="{{ th }}">Reason</th><th class="{{ th }}">Recognizes</th><th></th></tr></thead>
+    <tbody>{% for e in entries %}<tr {% if found and found.id == e.id %}class="bg-amber-50"{% endif %}>
+        <td class="{{ td }}">{{ e.id }}</td><td class="{{ td }}">{{ e.added_on|day }}</td><td class="{{ td }}">{{ e.reason.value }}</td>
+        <td class="{{ td }}">{{ 'email' if e.email_hash }}{{ ' and ' if e.email_hash and e.phone_hash }}{{ 'phone' if e.phone_hash }}</td>
+        <td class="{{ td }}"><form method="post" action="{{ url_for('privacy.blocklist_delete', entry_id=e.id) }}">{{ csrf() }}<button class="text-red-700 underline underline-offset-2 cursor-pointer">Delete entry</button></form></td>
+    </tr>{% endfor %}</tbody></table>
+    {% else %}<p class="mt-2 text-stone-600">Empty.</p>{% endif %}
+</section>
+{% endblock %}

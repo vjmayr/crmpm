@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "macros.html" import title, field, card, primary, secondary, csrf %}
+{% block title %}{{ 'Edit ' ~ campaign.name if campaign else 'Add campaign' }}{% endblock %}
+{% block content %}
+{{ title('Edit ' ~ campaign.name if campaign else 'Add campaign') }}
+<form method="post" class="mt-6 max-w-2xl {{ card }} space-y-4">
+    {{ form.hidden_tag() }}
+    {{ field(form.name) }}{{ field(form.goal) }}
+    <div class="grid gap-4 sm:grid-cols-2">{{ field(form.starts_on) }}{{ field(form.ends_on) }}</div>
+    <div class="flex gap-3"><button class="{{ primary }}">Save</button><a class="{{ secondary }}" href="{{ url_for('crm.campaign_list') }}">Cancel</a></div>
+</form>
+{% if campaign %}
+<form method="post" action="{{ url_for('crm.campaign_delete', campaign_id=campaign.id) }}" class="mt-4">{{ csrf() }}<button class="text-red-700 underline underline-offset-2 cursor-pointer">Delete this campaign (its people stay)</button></form>
+{% endif %}
+{% endblock %}

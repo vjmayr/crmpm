@@ -1,0 +1,37 @@
+{% set input = 'w-full rounded-md border border-stone-300 bg-white px-3 py-2 focus:outline-2 focus:outline-teal-600' %}
+{% set primary = 'rounded-md bg-teal-700 text-white font-medium px-4 py-2 hover:bg-teal-800 cursor-pointer' %}
+{% set secondary = 'rounded-md border border-stone-300 bg-white px-4 py-2 hover:bg-stone-100 cursor-pointer' %}
+{% set danger = 'rounded-md bg-red-700 text-white font-medium px-4 py-2 hover:bg-red-800 cursor-pointer' %}
+{% set card = 'bg-white border border-stone-200 rounded-lg p-5' %}
+{% set link = 'text-teal-800 underline underline-offset-2 hover:text-teal-600' %}
+{% set th = 'text-left font-medium text-stone-500 px-4 py-2' %}
+{% set td = 'px-4 py-2 align-top border-t border-stone-100' %}
+
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
+
+{% macro errors(field) %}
+{% for error in field.errors %}<p class="mt-1 text-red-700">{{ error }}</p>{% endfor %}
+{% endmacro %}
+
+{% macro field(f, hint='', type=None) %}
+<div>
+    {% if f.type == 'BooleanField' %}
+    <label class="flex items-start gap-2">{{ f(class='mt-0.5 size-4 accent-teal-700') }}<span>{{ f.label.text }}</span></label>
+    {% else %}
+    {{ f.label(class='block font-medium text-stone-700 mb-1') }}
+    {% if f.type == 'TextAreaField' %}{{ f(class=input, rows=3) }}{% elif type %}{{ f(class=input, type=type) }}{% else %}{{ f(class=input) }}{% endif %}
+    {% endif %}
+    {% if hint %}<p class="mt-1 text-stone-500">{{ hint }}</p>{% endif %}
+    {{ errors(f) }}
+</div>
+{% endmacro %}
+
+{% macro title(text, subtitle='') %}
+<h1 class="text-2xl font-semibold">{{ text }}</h1>
+{% if subtitle %}<p class="mt-1 text-stone-600 max-w-2xl">{{ subtitle }}</p>{% endif %}
+{% endmacro %}
+
+{% macro badge(text, tone='stone') %}
+{% set tones = {'stone': 'bg-stone-100 text-stone-700', 'red': 'bg-red-50 text-red-800', 'teal': 'bg-teal-50 text-teal-800', 'amber': 'bg-amber-50 text-amber-900'} %}
+<span class="inline-block rounded px-2 py-0.5 {{ tones[tone] }}">{{ text }}</span>
+{% endmacro %}
