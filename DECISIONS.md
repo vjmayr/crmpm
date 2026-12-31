@@ -10,3 +10,4 @@ The log of the first app is in the git history, up to commit 91398c1.
 - 2026-12-31: Someone who objects to contact is marked "do not contact" and flagged, not erased. Reason: only the user erases.
 - 2026-12-31: SQLite runs with `secure_delete`. Reason: erased rows would otherwise stay readable in the file. Other databases ignore this.
 - 2026-12-31: Phone numbers without a country prefix count as German when compared with the blocklist or for duplicates. Reason: "0170 …" and "+49 170 …" are the same number.
+- 2026-12-31: The people import reads a `campaign` column and creates campaigns that don't exist yet. Reason: the export already writes it, and one file can hold people from several campaigns.

@@ -7,8 +7,8 @@ import io
 from dataclasses import dataclass, field
 
 from app.core.forms import EMAIL_REGEX
-from app.crm.models import Organization, Person
-from app.crm.services import find_duplicate, make_code, organization_by_name
+from app.crm.models import Campaign, Organization, Person
+from app.crm.services import campaign_by_name, find_duplicate, make_code, organization_by_name
 from app.extensions import db
 from app.privacy.services import find_blocked, normalize_phone
 
@@ -29,10 +29,11 @@ ALIASES = {
     "url": "linkedin_url", "linkedin": "linkedin_url", "profile url": "linkedin_url",
     "company": "organization", "firma": "organization", "unternehmen": "organization",
     "organisation": "organization",
+    "kampagne": "campaign",
     "notizen": "notes", "notiz": "notes", "note": "notes",
     "kürzel": "code", "adresse": "address", "webseite": "website", "web": "website",
 }  # fmt: skip
-KNOWN = {*PEOPLE_COLUMNS, *ORGANIZATION_COLUMNS, "first_name", "last_name"}
+KNOWN = {*PEOPLE_COLUMNS, *ORGANIZATION_COLUMNS, "first_name", "last_name", "campaign"}
 
 
 class CsvError(Exception):
@@ -147,7 +148,7 @@ def _read(text):
 
 
 LIMITS = {"name": 255, "job_title": 255, "email": 255, "phone": 50, "linkedin_url": 255,
-          "organization": 255, "website": 255, "code": 20}  # fmt: skip
+          "organization": 255, "website": 255, "code": 20, "campaign": 255}  # fmt: skip
 
 
 def _too_long(values):
@@ -184,6 +185,7 @@ def preview_people(text):
 
 
 def import_people(text, source, source_detail, obtained_on, campaign):
+    """A campaign named in the file wins over `campaign`, the one chosen for all."""
     new = preview_people(text).new
     for row in new:
         v = row.values
@@ -192,6 +194,13 @@ def import_people(text, source, source_detail, obtained_on, campaign):
             organization = organization_by_name(v["organization"]) or _add_organization(
                 {"name": v["organization"]}
             )
+        own_campaign = None
+        if v.get("campaign"):
+            own_campaign = campaign_by_name(v["campaign"])
+            if own_campaign is None:
+                own_campaign = Campaign(name=v["campaign"])
+                db.session.add(own_campaign)
+                db.session.flush()
         db.session.add(
             Person(
                 name=v["name"],
@@ -201,7 +210,7 @@ def import_people(text, source, source_detail, obtained_on, campaign):
                 linkedin_url=v.get("linkedin_url", ""),
                 notes=v.get("notes", ""),
                 organization=organization,
-                campaign=campaign,
+                campaign=own_campaign or campaign,
                 source=source,
                 source_detail=source_detail,
                 obtained_on=obtained_on,

@@ -11,12 +11,12 @@
         <div class="sm:col-span-2">
             <label for="file" class="block font-medium text-stone-700 mb-1">{{ 'Choose another file' if preview else 'CSV file' }}</label>
             <input id="file" name="file" type="file" accept=".csv,text/csv" class="{{ input }}">
-            <p class="mt-1 text-stone-500">{% if kind == 'people' %}Columns: name (or first name and last name), job_title, email, phone, linkedin_url, organization, notes. German headers and LinkedIn's contact export work too.{% else %}Columns: name, code, address, website, notes. Only the name is needed.{% endif %}</p>
+            <p class="mt-1 text-stone-500">{% if kind == 'people' %}Columns: name (or first name and last name), job_title, email, phone, linkedin_url, organization, campaign, notes. German headers and LinkedIn's contact export work too.{% else %}Columns: name, code, address, website, notes. Only the name is needed.{% endif %}</p>
             {% for e in form.file.errors %}<p class="mt-1 text-red-700">{{ e }}</p>{% endfor %}
         </div>
         {% if kind == 'people' %}
         {{ field(form.source, 'Applies to everyone in the file.') }}{{ field(form.source_detail) }}
-        {{ field(form.obtained_on) }}{{ field(form.campaign_id) }}
+        {{ field(form.obtained_on) }}{{ field(form.campaign_id, 'For people without a campaign in the file.') }}
         {% endif %}
     </section>
     {% if preview %}
@@ -24,11 +24,11 @@
         <p class="font-medium">{{ preview.new|length }} will be added, {{ preview.rows|length - preview.new|length }} skipped.</p>
         {% if preview.ignored_columns %}<p class="text-stone-600">Ignored columns: {{ preview.ignored_columns|join(', ') }}</p>{% endif %}
         <div class="mt-3 bg-white border border-stone-200 rounded-lg overflow-x-auto max-h-96"><table class="w-full">
-            <thead><tr><th class="{{ th }}">Line</th><th class="{{ th }}">Name</th><th class="{{ th }}">{{ 'Email' if kind == 'people' else 'Code' }}</th>{% if kind == 'people' %}<th class="{{ th }}">Organization</th>{% endif %}<th class="{{ th }}">Result</th></tr></thead>
+            <thead><tr><th class="{{ th }}">Line</th><th class="{{ th }}">Name</th><th class="{{ th }}">{{ 'Email' if kind == 'people' else 'Code' }}</th>{% if kind == 'people' %}<th class="{{ th }}">Organization</th><th class="{{ th }}">Campaign</th>{% endif %}<th class="{{ th }}">Result</th></tr></thead>
             <tbody>{% for r in preview.rows %}<tr>
                 <td class="{{ td }}">{{ r.line }}</td><td class="{{ td }}">{{ r['values'].name }}</td>
                 <td class="{{ td }}">{{ r['values'].email if kind == 'people' else r['values'].code }}</td>
-                {% if kind == 'people' %}<td class="{{ td }}">{{ r['values'].organization }}</td>{% endif %}
+                {% if kind == 'people' %}<td class="{{ td }}">{{ r['values'].organization }}</td><td class="{{ td }}">{{ r['values'].campaign }}</td>{% endif %}
                 <td class="{{ td }}">{{ badge('Add', 'teal') if r.status == 'new' else badge('Skip', 'amber') }} {{ r.note }}</td>
             </tr>{% endfor %}</tbody>
         </table></div>

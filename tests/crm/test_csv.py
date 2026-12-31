@@ -1,6 +1,6 @@
 from app.core.clock import today
 from app.crm import csv_io
-from app.crm.models import Organization, Person, Source
+from app.crm.models import Campaign, Organization, Person, Source
 from app.privacy.models import ErasureReason
 from app.privacy.services import erase
 
@@ -60,3 +60,20 @@ def test_organization_codes_are_unique(db):
     codes = {o.name: o.code for o in Organization.query}
     assert codes["Third"] == "BEISPIEL" and codes["Öko eG"] == "OEKO"
     assert len(set(codes.values())) == 4
+
+
+def test_campaign_in_the_file_wins_over_the_chosen_one(db):
+    chosen = Campaign(name="Chosen")
+    db.session.add_all([chosen, Campaign(name="Spring")])
+    text = "name;Kampagne\nA;SPRING\nB;Autumn\nC;autumn\nD;\n"
+    csv_io.import_people(text, Source.EVENT, "", today(), chosen)
+    assert [p.campaign.name for p in Person.query.order_by(Person.name)] == [
+        "Spring", "Autumn", "Autumn", "Chosen",
+    ]  # fmt: skip
+    assert Campaign.query.count() == 3
+
+
+def test_existing_names_with_umlauts_are_recognized(db):
+    db.session.add_all([Organization(name="Öko eG", code="X"), Campaign(name="Übersicht")])
+    load("name;organization;campaign\nA;Öko eG;Übersicht\nB;öko eg;übersicht\n")
+    assert Organization.query.count() == Campaign.query.count() == 1

@@ -1,9 +1,7 @@
 import re
 
-from sqlalchemy import func
-
 from app.core.clock import today
-from app.crm.models import Organization, Person
+from app.crm.models import Campaign, Organization, Person
 from app.extensions import db
 from app.privacy.services import find_blocked, normalize_phone
 
@@ -23,10 +21,18 @@ def make_code(name, taken=()):
     return code
 
 
+def _by_name(model, name):
+    # Compared in Python: SQLite's lower() leaves "Ö" as it is, so "Öko" would not match "öko".
+    name = name.strip().lower()
+    return next((row for row in model.query if row.name.lower() == name), None)
+
+
 def organization_by_name(name):
-    return Organization.query.filter(
-        func.lower(Organization.name) == name.strip().lower()
-    ).first()
+    return _by_name(Organization, name)
+
+
+def campaign_by_name(name):
+    return _by_name(Campaign, name)
 
 
 def find_duplicate(email, phone, exclude=None):
