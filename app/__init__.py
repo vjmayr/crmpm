@@ -3,7 +3,7 @@ import os
 from flask import Flask
 
 from app.extensions import csrf, db, login_manager, migrate
-from config import config
+from config import config, load_secret_key
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -19,6 +19,11 @@ def create_app(config_name=None):
     app.config.from_object(config[config_name])
 
     os.makedirs(app.instance_path, exist_ok=True)
+
+    if not app.config["SECRET_KEY"]:
+        app.config["SECRET_KEY"] = load_secret_key(
+            app.instance_path, generate=app.config["GENERATE_SECRET_KEY"]
+        )
 
     db.init_app(app)
     migrate.init_app(app, db)
