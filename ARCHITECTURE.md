@@ -26,7 +26,7 @@ app/
 ├── core/       # User, auth (Flask-Login, single account), base model, FSM helper
 ├── crm/        # Organization, Person, Lead, Proposal, ProposalVersion, Estimation, Offer
 ├── projects/   # Customer, Project, Section, WorkPackage, Task  (v2: TimeEntry)
-└── services/   # offer_accepted() — the only cross-domain transaction
+└── services/   # offer_accepted() — the only cross-domain transaction; person removal + schedule
 ```
 
 ## 3. Database Schema (SQLAlchemy)
@@ -61,13 +61,17 @@ class Lead(Base):
     discovery_notes: Text | None
     created_at: datetime
 
+class RemovalSchedule(Base):       # single row
+    id: int
+    days: int                      # age at which a stale Lead is marked for removal
+
 class Proposal(Base):
     id: int
     lead_id: FK -> Lead
     title: str
     # Content lives ONLY in versions; this row is the container.
 
-class ProposalVersion(Base):       # append-only, rows immutable
+class ProposalVersion(Base):       # append-only, rows immutable (deleted only by remove_person())
     id: int
     proposal_id: FK -> Proposal
     version_number: int            # unique per proposal
@@ -210,7 +214,7 @@ Workflow note: Fable produces pytest suites alongside phases 3, 4 (and v2's guar
 
 - [ ] permission_to_contact defaults False; contact actions filter on it
 - [ ] One Lead per Person (unique FK)
-- [ ] ProposalVersion rows are never updated or deleted
+- [ ] ProposalVersion rows are never updated, and deleted only by remove_person() when the person has no accepted offer
 - [ ] Exactly one Estimation per ProposalVersion
 - [ ] Offer cannot reach SENT without an Estimation
 - [ ] ProposalVersion bound to a SENT offer is read-only

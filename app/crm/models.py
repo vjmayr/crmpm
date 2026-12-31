@@ -115,6 +115,18 @@ class Lead(db.Model):
     )
 
 
+class RemovalSchedule(db.Model):
+    """Single row: age in days at which a stale Lead is marked for removal.
+
+    Read and written only by app/services/removal.py.
+    """
+
+    __tablename__ = "removal_schedule"
+
+    id = db.Column(db.Integer, primary_key=True)
+    days = db.Column(db.Integer, nullable=False)
+
+
 class Proposal(db.Model):
     """Container only — content lives exclusively in ProposalVersion rows (§3.1)."""
 
@@ -134,8 +146,9 @@ class Proposal(db.Model):
 
 class ProposalVersion(db.Model):
     """Append-only, rows immutable (invariant #3) — enforced by ORM event
-    listeners, not convention. No exceptions: if a typo needs fixing, the fix
-    is a new version.
+    listeners, not convention. If a typo needs fixing, the fix is a new
+    version. Sole exception: remove_person() (app/services/removal.py) deletes
+    versions when erasing a person who has no accepted offer.
     """
 
     __tablename__ = "proposal_versions"
