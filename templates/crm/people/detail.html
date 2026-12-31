@@ -8,6 +8,10 @@
     <div class="flex items-center gap-3">
         {% include "crm/partials/_promote_widget.html" %}
         <a href="{{ url_for('crm.person_edit', person_id=person.id) }}" class="rounded border border-gray-300 text-sm font-medium px-4 py-2 hover:bg-gray-50">Edit</a>
+        <form method="post" action="{{ url_for('crm.person_remove', person_id=person.id) }}" onsubmit="return confirm('{% if keeps_deal %}Permanently erase the name, contact details and lead notes? The accepted deal stays, including its proposal texts.{% else %}Permanently remove this person, their lead data and all their proposals and offers?{% endif %} This cannot be undone.');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="rounded border border-red-300 text-red-600 text-sm font-medium px-4 py-2 hover:bg-red-50">Remove</button>
+        </form>
     </div>
 </div>
 

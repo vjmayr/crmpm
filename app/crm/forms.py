@@ -1,6 +1,13 @@
 from flask_wtf import FlaskForm
-from wtforms import BooleanField, SelectField, StringField, SubmitField, TextAreaField
-from wtforms.validators import DataRequired, Length, Optional, Regexp
+from wtforms import (
+    BooleanField,
+    IntegerField,
+    SelectField,
+    StringField,
+    SubmitField,
+    TextAreaField,
+)
+from wtforms.validators import DataRequired, InputRequired, Length, NumberRange, Optional, Regexp
 
 from app.core.validators import EMAIL_REGEX, valid_decimal_string
 from app.crm.models import PricingModel, QualificationStatus, RateUnit
@@ -46,6 +53,18 @@ class LeadDiscoveryForm(FlaskForm):
     pain_points = TextAreaField("Pain points", validators=[Optional()])
     discovery_notes = TextAreaField("Discovery notes", validators=[Optional()])
     submit = SubmitField("Save discovery notes")
+
+
+class RemovalScheduleForm(FlaskForm):
+    days = IntegerField(
+        "Mark leads after (days)",
+        validators=[InputRequired(), NumberRange(min=1, max=3650)],
+    )
+    contact_days = IntegerField(
+        "Mark other contacts after (days)",
+        validators=[InputRequired(), NumberRange(min=1, max=3650)],
+    )
+    submit = SubmitField("Save")
 
 
 class ProposalForm(FlaskForm):
