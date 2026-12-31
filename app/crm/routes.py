@@ -24,6 +24,7 @@ from app.crm.forms import (
     PersonForm,
     ProposalForm,
     ProposalVersionForm,
+    RemovalScheduleForm,
 )
 from app.crm.models import (
     Lead,
@@ -55,6 +56,13 @@ from app.services.offer_acceptance import (
     accept_offer,
     project_for_lead,
     project_for_offer,
+)
+from app.services.removal import (
+    has_accepted_offer,
+    leads_marked_for_removal,
+    remove_person,
+    removal_days,
+    set_removal_days,
 )
 
 
@@ -252,7 +260,11 @@ def person_create():
 @login_required
 def person_detail(person_id):
     person = Person.query.get_or_404(person_id)
-    return render_template("crm/people/detail.html", person=person)
+    return render_template(
+        "crm/people/detail.html",
+        person=person,
+        keeps_deal=has_accepted_offer(person),
+    )
 
 
 @crm_bp.route("/people/<int:person_id>/edit", methods=["GET", "POST"])
@@ -312,6 +324,40 @@ def person_promote(person_id):
 
     flash(f"Promoted {person.name} to a lead.", "success")
     return redirect(url_for("crm.lead_detail", lead_id=lead.id))
+
+
+@crm_bp.route("/people/<int:person_id>/remove", methods=["POST"])
+@login_required
+def person_remove(person_id):
+    person = Person.query.get_or_404(person_id)
+    if not remove_person(person):
+        flash("Erased the personal data. The accepted deal was kept.", "success")
+        return redirect(url_for("crm.person_detail", person_id=person_id))
+
+    flash("Removed the person and everything linked to them.", "success")
+    if request.form.get("from_review"):
+        return redirect(url_for("crm.removal_review"))
+    return redirect(url_for("crm.person_list"))
+
+
+@crm_bp.route("/removal", methods=["GET", "POST"])
+@login_required
+def removal_review():
+    form = RemovalScheduleForm(days=removal_days())
+    if form.validate_on_submit():
+        set_removal_days(form.days.data)
+        flash("Updated the removal schedule.", "success")
+        return redirect(url_for("crm.removal_review"))
+
+    return render_template(
+        "crm/removal.html",
+        form=form,
+        days=removal_days(),
+        marked=[
+            {"lead": lead, "age_days": _lead_age_days(lead.created_at)}
+            for lead in leads_marked_for_removal()
+        ],
+    )
 
 
 # --- Leads -------------------------------------------------------------
