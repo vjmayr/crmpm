@@ -36,15 +36,26 @@ def removal_days():
     return schedule.days if schedule else DEFAULT_REMOVAL_DAYS
 
 
-def set_removal_days(days):
-    if days < 1:
+def contact_removal_days():
+    schedule = db.session.get(RemovalSchedule, _SCHEDULE_ID)
+    return schedule.contact_days if schedule else DEFAULT_REMOVAL_DAYS
+
+
+def set_removal_schedule(days, contact_days):
+    """days applies to Leads, contact_days to People who never became one."""
+    if days < 1 or contact_days < 1:
         raise ValueError("days must be at least 1")
     schedule = db.session.get(RemovalSchedule, _SCHEDULE_ID)
     if schedule is None:
-        db.session.add(RemovalSchedule(id=_SCHEDULE_ID, days=days))
-    else:
-        schedule.days = days
+        schedule = RemovalSchedule(id=_SCHEDULE_ID)
+        db.session.add(schedule)
+    schedule.days = days
+    schedule.contact_days = contact_days
     db.session.commit()
+
+
+def _cutoff(days, now):
+    return (now or datetime.now(timezone.utc)) - timedelta(days=days)
 
 
 def leads_marked_for_removal(now=None):
@@ -54,13 +65,12 @@ def leads_marked_for_removal(now=None):
     count, since it only says where the contact came from.
     Business relationship: the person's organization is a Customer.
     """
-    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=removal_days())
     return (
         Lead.query.join(Person, Lead.person_id == Person.id)
         .outerjoin(Customer, Customer.organization_id == Person.organization_id)
         .options(joinedload(Lead.person).joinedload(Person.organization))
         .filter(
-            Lead.created_at <= cutoff,
+            Lead.created_at <= _cutoff(removal_days(), now),
             Lead.pain_points.is_(None),
             Lead.timeline.is_(None),
             Lead.budget_range.is_(None),
@@ -69,6 +79,23 @@ def leads_marked_for_removal(now=None):
             Customer.id.is_(None),
         )
         .order_by(Lead.created_at)
+        .all()
+    )
+
+
+def contacts_marked_for_removal(now=None):
+    """People past their own schedule who never became a Lead and have no
+    business relationship. The data model records no history for them."""
+    return (
+        Person.query.outerjoin(Lead, Lead.person_id == Person.id)
+        .outerjoin(Customer, Customer.organization_id == Person.organization_id)
+        .options(joinedload(Person.organization))
+        .filter(
+            Person.created_at <= _cutoff(contact_removal_days(), now),
+            Lead.id.is_(None),
+            Customer.id.is_(None),
+        )
+        .order_by(Person.created_at)
         .all()
     )
 

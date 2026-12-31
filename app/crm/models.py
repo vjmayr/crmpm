@@ -116,7 +116,8 @@ class Lead(db.Model):
 
 
 class RemovalSchedule(db.Model):
-    """Single row: age in days at which a stale Lead is marked for removal.
+    """Single row: ages in days at which stale records are marked for removal,
+    `days` for Leads and `contact_days` for People who never became one.
 
     Read and written only by app/services/removal.py.
     """
@@ -125,6 +126,7 @@ class RemovalSchedule(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     days = db.Column(db.Integer, nullable=False)
+    contact_days = db.Column(db.Integer, nullable=False, server_default="180")
 
 
 class Proposal(db.Model):

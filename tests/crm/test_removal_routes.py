@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.crm.models import Lead, Offer, OfferStatus, Person, QualificationStatus
 from app.crm.services import create_proposal
-from app.services.removal import removal_days
+from app.services.removal import contact_removal_days, removal_days
 
 
 def make_lead(db, name="Ada Lovelace", age_days=1000):
@@ -30,21 +30,34 @@ def test_review_list_shows_marked_leads_only(logged_in_client, db):
     assert "Grace Hopper" not in body
 
 
+def test_review_list_shows_contacts_without_a_lead(logged_in_client, db):
+    created_at = datetime.now(timezone.utc) - timedelta(days=1000)
+    db.session.add(Person(name="Alan Turing", created_at=created_at))
+    db.session.commit()
+    body = logged_in_client.get("/crm/removal").get_data(as_text=True)
+    assert "Alan Turing" in body
+    assert "1000 days" in body
+
+
 def test_days_are_adjustable(logged_in_client, db):
     make_lead(db, age_days=10)
     response = logged_in_client.post(
-        "/crm/removal", data={"days": "7"}, follow_redirects=True
+        "/crm/removal", data={"days": "7", "contact_days": "9"}, follow_redirects=True
     )
-    assert removal_days() == 7
+    assert (removal_days(), contact_removal_days()) == (7, 9)
     assert "Ada Lovelace" in response.get_data(as_text=True)
 
 
 def test_invalid_days_are_rejected(logged_in_client, db):
     before = removal_days()
     for value in ("0", "-3", "abc", "", "99999999999"):
-        response = logged_in_client.post("/crm/removal", data={"days": value})
-        assert response.status_code == 200
-    assert removal_days() == before
+        for data in (
+            {"days": value, "contact_days": "9"},
+            {"days": "7", "contact_days": value},
+        ):
+            response = logged_in_client.post("/crm/removal", data=data)
+            assert response.status_code == 200
+    assert removal_days() == contact_removal_days() == before
 
 
 def test_remove_person(logged_in_client, db):

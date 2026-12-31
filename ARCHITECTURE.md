@@ -64,6 +64,7 @@ class Lead(Base):
 class RemovalSchedule(Base):       # single row
     id: int
     days: int                      # age at which a stale Lead is marked for removal
+    contact_days: int              # same, for a Person who never became a Lead
 
 class Proposal(Base):
     id: int

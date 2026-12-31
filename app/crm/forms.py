@@ -57,7 +57,12 @@ class LeadDiscoveryForm(FlaskForm):
 
 class RemovalScheduleForm(FlaskForm):
     days = IntegerField(
-        "Mark after (days)", validators=[InputRequired(), NumberRange(min=1, max=3650)]
+        "Mark leads after (days)",
+        validators=[InputRequired(), NumberRange(min=1, max=3650)],
+    )
+    contact_days = IntegerField(
+        "Mark other contacts after (days)",
+        validators=[InputRequired(), NumberRange(min=1, max=3650)],
     )
     submit = SubmitField("Save")
 

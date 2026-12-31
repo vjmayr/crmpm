@@ -58,11 +58,13 @@ from app.services.offer_acceptance import (
     project_for_offer,
 )
 from app.services.removal import (
+    contact_removal_days,
+    contacts_marked_for_removal,
     has_accepted_offer,
     leads_marked_for_removal,
     remove_person,
     removal_days,
-    set_removal_days,
+    set_removal_schedule,
 )
 
 
@@ -343,9 +345,11 @@ def person_remove(person_id):
 @crm_bp.route("/removal", methods=["GET", "POST"])
 @login_required
 def removal_review():
-    form = RemovalScheduleForm(days=removal_days())
+    form = RemovalScheduleForm(
+        days=removal_days(), contact_days=contact_removal_days()
+    )
     if form.validate_on_submit():
-        set_removal_days(form.days.data)
+        set_removal_schedule(form.days.data, form.contact_days.data)
         flash("Updated the removal schedule.", "success")
         return redirect(url_for("crm.removal_review"))
 
@@ -353,9 +357,24 @@ def removal_review():
         "crm/removal.html",
         form=form,
         days=removal_days(),
-        marked=[
-            {"lead": lead, "age_days": _lead_age_days(lead.created_at)}
+        contact_days=contact_removal_days(),
+        marked_leads=[
+            {
+                "person": lead.person,
+                "url": url_for("crm.lead_detail", lead_id=lead.id),
+                "status": lead.status,
+                "age_days": _age_days(lead.created_at),
+            }
             for lead in leads_marked_for_removal()
+        ],
+        marked_contacts=[
+            {
+                "person": person,
+                "url": url_for("crm.person_detail", person_id=person.id),
+                "status": person.qualification_status,
+                "age_days": _age_days(person.created_at),
+            }
+            for person in contacts_marked_for_removal()
         ],
     )
 
@@ -442,7 +461,7 @@ def lead_close(lead_id):
 # --- Pipeline board (read-only) -----------------------------------------
 
 
-def _lead_age_days(created_at):
+def _age_days(created_at):
     now = datetime.now(timezone.utc)
     if created_at.tzinfo is None:  # SQLite returns naive datetimes
         now = now.replace(tzinfo=None)
@@ -482,7 +501,7 @@ def _pipeline_columns():
                 "lead": lead,
                 "proposal_title": latest_proposal_title.get(lead.id),
                 "open_offer_status": open_offer_status.get(lead.id),
-                "age_days": _lead_age_days(lead.created_at),
+                "age_days": _age_days(lead.created_at),
             }
         )
     return columns
