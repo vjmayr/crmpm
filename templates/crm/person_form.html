@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "macros.html" import title, field, card, primary, secondary %}
+{% block title %}{{ 'Edit ' ~ person.name if person else 'Add person' }}{% endblock %}
+{% block content %}
+{{ title('Edit ' ~ person.name if person else 'Add person') }}
+<form method="post" class="mt-6 space-y-6 max-w-3xl">
+    {{ form.hidden_tag() }}
+    {% if blocked %}
+    <div class="rounded-lg border border-red-200 bg-red-50 p-5 space-y-3">
+        <p class="font-semibold text-red-900">This email or phone number is on your blocklist.</p>
+        <p class="text-red-900">You erased this person earlier and chose not to contact them again. Add them only if they came back to you. They will be marked “do not contact” until you change that.</p>
+        {{ field(form.contacted_me) }}
+    </div>
+    {% endif %}
+    <section class="{{ card }} grid gap-4 sm:grid-cols-2">
+        {{ field(form.name) }}{{ field(form.job_title) }}
+        {{ field(form.email, type='email') }}{{ field(form.phone, type='tel') }}
+        {{ field(form.linkedin_url) }}<div></div>
+        {{ field(form.organization_id) }}{{ field(form.new_organization, 'For a freelancer, use their own name.') }}
+    </section>
+    <section class="{{ card }} grid gap-4 sm:grid-cols-2">
+        <p class="sm:col-span-2 text-stone-600">You must be able to say where the details came from, and tell the person how you use them.</p>
+        {{ field(form.source) }}{{ field(form.source_detail, 'For example, who referred them or which event.') }}
+        {{ field(form.obtained_on) }}{{ field(form.campaign_id) }}
+    </section>
+    <section class="{{ card }} space-y-4">
+        {{ field(form.notes, 'Write only what you would show the person: they can ask for a copy.') }}
+        {{ field(form.do_not_contact) }}
+    </section>
+    <div class="flex gap-3">
+        <button class="{{ primary }}">Save</button>
+        <a class="{{ secondary }}" href="{{ url_for('crm.person_detail', person_id=person.id) if person else url_for('crm.person_list') }}">Cancel</a>
+    </div>
+</form>
+{% endblock %}

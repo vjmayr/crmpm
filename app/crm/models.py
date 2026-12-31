@@ -1,225 +1,160 @@
 import enum
-from datetime import datetime, timezone
+import uuid
 
-from sqlalchemy import event, false
-
-from app.crm.exceptions import ImmutableVersionError
+from app.core.clock import add_month, today, utcnow
 from app.extensions import db
 
 
-class QualificationStatus(enum.Enum):
-    NEW = "NEW"
-    CONTACTED = "CONTACTED"
-    QUALIFIED = "QUALIFIED"
-    DISQUALIFIED = "DISQUALIFIED"
+def enum_column(enum_class, **kwargs):
+    return db.Column(db.Enum(enum_class, native_enum=False, length=20), **kwargs)
 
 
-class LeadStatus(enum.Enum):
-    OPEN = "OPEN"
-    PROPOSAL = "PROPOSAL"
-    OFFER_SENT = "OFFER_SENT"
-    WON = "WON"
-    LOST = "LOST"
+class Source(enum.Enum):
+    DIRECT = "They gave it to me themselves"
+    REFERRAL = "Referral"
+    LINKEDIN = "LinkedIn"
+    EVENT = "Event list or attendee list"
+    WEBSITE = "Public website"
+    OTHER = "Other"
 
 
-class PricingModel(enum.Enum):
-    FIXED = "FIXED"
-    TIME_BASED = "TIME_BASED"
+class Channel(enum.Enum):
+    EMAIL = "Email"
+    PHONE = "Phone"
+    LINKEDIN = "LinkedIn"
+    POST = "Post"
 
 
-class OfferStatus(enum.Enum):
-    DRAFT = "DRAFT"
-    SENT = "SENT"
-    ACCEPTED = "ACCEPTED"
-    DENIED = "DENIED"
-
-
-class RateUnit(enum.Enum):
-    HOURLY = "HOURLY"
-    DAILY = "DAILY"
+class PermissionStatus(enum.Enum):
+    UNKNOWN = "Not recorded"
+    ALLOWED = "Allowed"
+    OBJECTED = "Objected"
 
 
 class Organization(db.Model):
     __tablename__ = "organizations"
 
     id = db.Column(db.Integer, primary_key=True)
+    code = db.Column(db.String(20), unique=True, nullable=False)
     name = db.Column(db.String(255), unique=True, nullable=False)
-    website = db.Column(db.String(255), nullable=True)
-    notes = db.Column(db.Text, nullable=True)
+    address = db.Column(db.Text, nullable=False, default="")
+    website = db.Column(db.String(255), nullable=False, default="")
+    notes = db.Column(db.Text, nullable=False, default="")
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
 
-    people = db.relationship("Person", back_populates="organization")
+    people = db.relationship("Person", back_populates="organization", order_by="Person.name")
+
+
+class Campaign(db.Model):
+    __tablename__ = "campaigns"
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(255), unique=True, nullable=False)
+    goal = db.Column(db.Text, nullable=False, default="")
+    starts_on = db.Column(db.Date)
+    ends_on = db.Column(db.Date)
+
+    people = db.relationship("Person", back_populates="campaign", order_by="Person.name")
 
 
 class Person(db.Model):
     __tablename__ = "people"
 
     id = db.Column(db.Integer, primary_key=True)
+    # Never reused, unlike `id`: the erasure log refers to it after the row is gone.
+    uid = db.Column(
+        db.String(32), unique=True, nullable=False, default=lambda: uuid.uuid4().hex
+    )
     name = db.Column(db.String(255), nullable=False)
-    email = db.Column(db.String(255), nullable=True)
-    phone = db.Column(db.String(50), nullable=True)
-    organization_id = db.Column(
-        db.Integer, db.ForeignKey("organizations.id"), nullable=True
-    )
-    qualification_status = db.Column(
-        db.Enum(QualificationStatus, native_enum=False, length=20),
-        nullable=False,
-        default=QualificationStatus.NEW,
-        server_default=QualificationStatus.NEW.value,
-    )
-    # Invariant #1: opt-in is strict — False at the database level, not just the form.
-    permission_to_contact = db.Column(
-        db.Boolean, nullable=False, default=False, server_default=false()
-    )
-    created_at = db.Column(
-        db.DateTime(timezone=True),
-        nullable=False,
-        default=lambda: datetime.now(timezone.utc),
-    )
+    job_title = db.Column(db.String(255), nullable=False, default="")
+    email = db.Column(db.String(255), nullable=False, default="", index=True)
+    phone = db.Column(db.String(50), nullable=False, default="")
+    linkedin_url = db.Column(db.String(255), nullable=False, default="")
+    notes = db.Column(db.Text, nullable=False, default="")
+    organization_id = db.Column(db.ForeignKey("organizations.id"), index=True)
+    campaign_id = db.Column(db.ForeignKey("campaigns.id"), index=True)
+
+    # Where the data came from, and when the person was told about its use.
+    source = enum_column(Source, nullable=False)
+    source_detail = db.Column(db.String(255), nullable=False, default="")
+    obtained_on = db.Column(db.Date, nullable=False, default=today)
+    informed_on = db.Column(db.Date)
+
+    do_not_contact = db.Column(db.Boolean, nullable=False, default=False)
+    last_contact_on = db.Column(db.Date)
+    next_step = db.Column(db.String(255), nullable=False, default="")
+    next_step_on = db.Column(db.Date)
+
+    # Review state is changed only by app/privacy/services.py.
+    flagged_on = db.Column(db.Date)
+    flag_reason = db.Column(db.String(255), nullable=False, default="")
+    keep_reason = db.Column(db.String(255), nullable=False, default="")
+    keep_until = db.Column(db.Date)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
 
     organization = db.relationship("Organization", back_populates="people")
+    campaign = db.relationship("Campaign", back_populates="people")
+    permissions = db.relationship(
+        "Permission", back_populates="person", cascade="all, delete-orphan"
+    )
+    requests = db.relationship(
+        "PrivacyRequest",
+        back_populates="person",
+        cascade="all, delete-orphan",
+        order_by="PrivacyRequest.received_on",
+    )
+
+    def permission(self, channel):
+        return next((p for p in self.permissions if p.channel == channel), None)
+
+    def may_contact(self, channel):
+        """(allowed?, why) for advertising on this channel. Same rule as contactable()."""
+        if self.do_not_contact:
+            return False, "Marked “do not contact”"
+        entry = self.permission(channel)
+        if entry and entry.status is PermissionStatus.OBJECTED:
+            return False, f"Objected on {entry.recorded_on:%d %b %Y}"
+        if entry and entry.status is PermissionStatus.ALLOWED:
+            return True, entry.basis
+        if channel is Channel.POST:
+            return True, "Letters are allowed unless the person objects"
+        if channel is Channel.PHONE:
+            return False, "Needs consent or a concrete reason to expect interest"
+        return False, "Needs prior consent, also between businesses"
 
     @classmethod
-    def contactable(cls):
-        """The only sanctioned way to build a 'contactable' list of people."""
-        return cls.query.filter(cls.permission_to_contact.is_(True))
+    def contactable(cls, channel):
+        """The only query for lists of people who may be contacted on a channel."""
+        recorded = lambda status: cls.permissions.any(  # noqa: E731
+            db.and_(Permission.channel == channel, Permission.status == status)
+        )
+        allowed = (
+            ~recorded(PermissionStatus.OBJECTED)
+            if channel is Channel.POST
+            else recorded(PermissionStatus.ALLOWED)
+        )
+        return cls.query.filter(cls.do_not_contact.is_(False), allowed)
+
+    @property
+    def inform_by(self):
+        """Last day to tell the person how their data is used; None once done."""
+        if self.informed_on:
+            return None
+        deadline = (
+            self.obtained_on if self.source is Source.DIRECT else add_month(self.obtained_on)
+        )
+        return min(deadline, self.last_contact_on) if self.last_contact_on else deadline
 
 
-class Lead(db.Model):
-    __tablename__ = "leads"
-
-    id = db.Column(db.Integer, primary_key=True)
-    # Invariant #2: a Person is promoted at most once — unique at the DB level.
-    person_id = db.Column(
-        db.Integer, db.ForeignKey("people.id"), nullable=False, unique=True
-    )
-    # Status is written ONLY by services (CLAUDE.md rule #7); see app/crm/services.py.
-    status = db.Column(
-        db.Enum(LeadStatus, native_enum=False, length=20),
-        nullable=False,
-        default=LeadStatus.OPEN,
-        server_default=LeadStatus.OPEN.value,
-    )
-    source = db.Column(db.String(255), nullable=True)
-    pain_points = db.Column(db.Text, nullable=True)
-    timeline = db.Column(db.String(255), nullable=True)
-    budget_range = db.Column(db.String(255), nullable=True)
-    discovery_notes = db.Column(db.Text, nullable=True)
-    created_at = db.Column(
-        db.DateTime(timezone=True),
-        nullable=False,
-        default=lambda: datetime.now(timezone.utc),
-    )
-
-    person = db.relationship(
-        "Person", backref=db.backref("lead", uselist=False)
-    )
-
-
-class Proposal(db.Model):
-    """Container only — content lives exclusively in ProposalVersion rows (§3.1)."""
-
-    __tablename__ = "proposals"
+class Permission(db.Model):
+    __tablename__ = "permissions"
+    __table_args__ = (db.UniqueConstraint("person_id", "channel"),)
 
     id = db.Column(db.Integer, primary_key=True)
-    lead_id = db.Column(db.Integer, db.ForeignKey("leads.id"), nullable=False)
-    title = db.Column(db.String(255), nullable=False)
+    person_id = db.Column(db.ForeignKey("people.id"), nullable=False)
+    channel = enum_column(Channel, nullable=False)
+    status = enum_column(PermissionStatus, nullable=False)
+    basis = db.Column(db.String(255), nullable=False, default="")
+    recorded_on = db.Column(db.Date, nullable=False, default=today)
 
-    lead = db.relationship("Lead", backref="proposals")
-    versions = db.relationship(
-        "ProposalVersion",
-        back_populates="proposal",
-        order_by="ProposalVersion.version_number",
-    )
-
-
-class ProposalVersion(db.Model):
-    """Append-only, rows immutable (invariant #3) — enforced by ORM event
-    listeners, not convention. No exceptions: if a typo needs fixing, the fix
-    is a new version.
-    """
-
-    __tablename__ = "proposal_versions"
-    __table_args__ = (db.UniqueConstraint("proposal_id", "version_number"),)
-
-    id = db.Column(db.Integer, primary_key=True)
-    proposal_id = db.Column(db.Integer, db.ForeignKey("proposals.id"), nullable=False)
-    version_number = db.Column(db.Integer, nullable=False)
-    content = db.Column(db.Text, nullable=False)  # markdown
-    created_at = db.Column(
-        db.DateTime(timezone=True),
-        nullable=False,
-        default=lambda: datetime.now(timezone.utc),
-    )
-    created_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
-
-    proposal = db.relationship("Proposal", back_populates="versions")
-    estimation = db.relationship(
-        "Estimation", back_populates="version", uselist=False
-    )
-    creator = db.relationship("User")
-
-
-class Offer(db.Model):
-    """Binds to a specific ProposalVersion — a frozen snapshot (D7).
-
-    Status is written ONLY by services (CLAUDE.md #7): create_offer /
-    send_offer / deny_offer in app/crm/services.py, accept_offer in
-    app/services/offer_acceptance.py.
-    """
-
-    __tablename__ = "offers"
-
-    id = db.Column(db.Integer, primary_key=True)
-    proposal_version_id = db.Column(
-        db.Integer, db.ForeignKey("proposal_versions.id"), nullable=False
-    )
-    status = db.Column(
-        db.Enum(OfferStatus, native_enum=False, length=20),
-        nullable=False,
-        default=OfferStatus.DRAFT,
-        server_default=OfferStatus.DRAFT.value,
-    )
-    sent_at = db.Column(db.DateTime(timezone=True), nullable=True)
-    decided_at = db.Column(db.DateTime(timezone=True), nullable=True)
-
-    version = db.relationship("ProposalVersion", backref="offers")
-
-
-@event.listens_for(ProposalVersion, "before_update")
-def _reject_proposal_version_update(mapper, connection, target):
-    raise ImmutableVersionError(
-        f"ProposalVersion {target.id} (v{target.version_number}) is immutable — "
-        "create a new version instead (invariant #3)."
-    )
-
-
-@event.listens_for(ProposalVersion, "before_delete")
-def _reject_proposal_version_delete(mapper, connection, target):
-    raise ImmutableVersionError(
-        f"ProposalVersion {target.id} (v{target.version_number}) is append-only "
-        "and cannot be deleted (invariant #3)."
-    )
-
-
-class Estimation(db.Model):
-    __tablename__ = "estimations"
-
-    id = db.Column(db.Integer, primary_key=True)
-    # Invariant #4: exactly one Estimation per version — unique at the DB level.
-    proposal_version_id = db.Column(
-        db.Integer, db.ForeignKey("proposal_versions.id"), nullable=False, unique=True
-    )
-    pricing_model = db.Column(
-        db.Enum(PricingModel, native_enum=False, length=20), nullable=False
-    )
-    # FIXED:
-    fixed_price = db.Column(db.Numeric(12, 2), nullable=True)
-    # TIME_BASED:
-    rate_amount = db.Column(db.Numeric(12, 2), nullable=True)
-    rate_unit = db.Column(
-        db.Enum(RateUnit, native_enum=False, length=20), nullable=True
-    )
-    estimated_units = db.Column(db.Numeric(10, 2), nullable=True)
-    additional_rate = db.Column(db.Numeric(12, 2), nullable=True)
-
-    version = db.relationship("ProposalVersion", back_populates="estimation")
+    person = db.relationship("Person", back_populates="permissions")

@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% from "macros.html" import title, link, th, td, secondary %}
+{% block title %}Campaigns{% endblock %}
+{% block content %}
+<div class="flex justify-between items-start">{{ title('Campaigns', 'Optional. A campaign shows where people came from.') }}<a class="{{ secondary }}" href="{{ url_for('crm.campaign_new') }}">Add campaign</a></div>
+{% if campaigns %}
+<div class="mt-4 bg-white border border-stone-200 rounded-lg overflow-x-auto"><table class="w-full">
+    <thead><tr><th class="{{ th }}">Name</th><th class="{{ th }}">Goal</th><th class="{{ th }}">Period</th><th class="{{ th }}">People</th></tr></thead>
+    <tbody>{% for c in campaigns %}<tr>
+        <td class="{{ td }}"><a class="{{ link }}" href="{{ url_for('crm.campaign_edit', campaign_id=c.id) }}">{{ c.name }}</a></td>
+        <td class="{{ td }}">{{ c.goal or '—' }}</td>
+        <td class="{{ td }}">{{ c.starts_on|day }}{% if c.ends_on %} to {{ c.ends_on|day }}{% endif %}</td>
+        <td class="{{ td }}"><a class="{{ link }}" href="{{ url_for('crm.person_list', campaign=c.id) }}">{{ c.people|length }}</a></td>
+    </tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<p class="mt-4 text-stone-600">No campaigns yet.</p>{% endif %}
+{% endblock %}

@@ -1,796 +1,363 @@
-from datetime import datetime, timezone
-from decimal import Decimal
-
-from flask import abort, flash, make_response, redirect, render_template, request, url_for
-from flask_login import current_user, login_required
-from sqlalchemy import or_
-from sqlalchemy.exc import IntegrityError
+from flask import Response, flash, redirect, render_template, request, url_for
+from flask_login import login_required
 from sqlalchemy.orm import joinedload
 
-from app.crm import crm_bp
-from app.crm.exceptions import (
-    EstimationLockedError,
-    EstimationValidationError,
-    LeadStateError,
-    OfferConflictError,
-    OfferStateError,
-    PromotionError,
-    ProposalError,
-)
-from app.crm.forms import (
-    EstimationForm,
-    LeadDiscoveryForm,
-    OrganizationForm,
-    PersonForm,
-    ProposalForm,
-    ProposalVersionForm,
-)
-from app.crm.models import (
-    Lead,
-    LeadStatus,
-    Offer,
-    OfferStatus,
-    Organization,
-    Person,
-    PricingModel,
-    Proposal,
-    ProposalVersion,
-    QualificationStatus,
-    RateUnit,
-)
+from app.core.clock import today
+from app.crm import crm_bp, csv_io
+from app.crm.forms import CampaignForm, ContactForm, ImportForm, OrganizationForm, PersonForm
+from app.crm.models import Campaign, Channel, Organization, PermissionStatus, Person, Source
 from app.crm.services import (
-    add_version,
-    close_lead,
-    create_offer,
-    create_proposal,
-    deny_offer,
-    estimation_is_locked,
-    promote_to_lead,
-    send_offer,
-    set_estimation,
+    BlockedError,
+    find_duplicate,
+    log_contact,
+    make_code,
+    organization_by_name,
+    save_person,
 )
 from app.extensions import db
-from app.services.offer_acceptance import (
-    OrganizationRequiredError,
-    accept_offer,
-    project_for_lead,
-    project_for_offer,
-)
+from app.privacy.forms import KeepForm, RequestForm
+from app.privacy.models import RequestKind
+from app.privacy.overview import guidance
+from app.privacy.services import flag_text, review_on, settings
 
 
-@crm_bp.route("/")
+@crm_bp.before_request
 @login_required
-def index():
-    return render_template("crm/index.html")
+def _require_login():
+    pass
 
 
-def _populate_organization_choices(form):
-    organizations = Organization.query.order_by(Organization.name).all()
-    form.organization_id.choices = [("", "— Unassigned —")] + [
-        (str(org.id), org.name) for org in organizations
-    ]
+# --- People ----------------------------------------------------------------
+
+VIEWS = {
+    "": "Everyone",
+    "flagged": "Flagged for review",
+    "inform": "Not yet informed",
+    "no_step": "No next step",
+    **{f"may_{c.name}": f"May contact: {c.value}" for c in Channel},
+}
 
 
-def _open_offer_for_lead(lead):
-    return (
-        Offer.query.join(ProposalVersion, Offer.proposal_version_id == ProposalVersion.id)
-        .join(Proposal, ProposalVersion.proposal_id == Proposal.id)
-        .filter(
-            Proposal.lead_id == lead.id,
-            Offer.status.in_((OfferStatus.DRAFT, OfferStatus.SENT)),
-        )
-        .first()
+def _filtered_people(view, search, campaign_id):
+    channel = view.removeprefix("may_")
+    query = (
+        Person.contactable(Channel[channel])
+        if view.startswith("may_") and channel in Channel.__members__
+        else Person.query
     )
-
-
-def _offers_for_proposal(proposal):
-    return (
-        Offer.query.join(ProposalVersion, Offer.proposal_version_id == ProposalVersion.id)
-        .filter(ProposalVersion.proposal_id == proposal.id)
-        .order_by(Offer.id)
+    if campaign_id:
+        query = query.filter(Person.campaign_id == campaign_id)
+    people = (
+        query.options(joinedload(Person.organization), joinedload(Person.campaign))
+        .order_by(Person.name)
         .all()
     )
+    days = settings().prospect_review_days
+    if view == "flagged":
+        people = [p for p in people if flag_text(p, days)]
+    elif view == "inform":
+        people = [p for p in people if p.inform_by]
+    elif view == "no_step":
+        people = [p for p in people if not p.next_step_on and not p.do_not_contact]
+    # In Python, because SQLite's own search ignores case only for ASCII letters.
+    needle = search.casefold()
+    if needle:
+        people = [
+            p
+            for p in people
+            if any(
+                needle in field.casefold()
+                for field in (p.name, p.email, p.organization.name if p.organization else "")
+            )
+        ]
+    return [(p, flag_text(p, days)) for p in people]
 
 
-def _is_locked(version):
-    return version.estimation is not None and estimation_is_locked(version.estimation)
+@crm_bp.route("/people")
+def person_list():
+    view = request.args.get("view", "")
+    search = request.args.get("q", "").strip()
+    campaign_id = request.args.get("campaign", 0, type=int)
+    # The browser's Back button needs the whole page, not only the table.
+    partial = (
+        "HX-Request" in request.headers and "HX-History-Restore-Request" not in request.headers
+    )
+    page = render_template(
+        "crm/partials/_people_table.html" if partial else "crm/people.html",
+        rows=_filtered_people(view, search, campaign_id),
+        filtered=bool(view or search or campaign_id),
+        view=view,
+        views=VIEWS,
+        search=search,
+        campaign_id=campaign_id,
+        campaigns=Campaign.query.order_by(Campaign.name).all(),
+    )
+    return page, {"Vary": "HX-Request"}
+
+
+def _person_form(person):
+    form = PersonForm(obj=person)
+    form.load_choices()
+    if request.method == "GET":
+        if person:
+            form.source.data = person.source.name
+            form.organization_id.data = person.organization_id or 0
+            form.campaign_id.data = person.campaign_id or 0
+        else:
+            form.organization_id.data = request.args.get("organization", 0, type=int)
+            form.campaign_id.data = request.args.get("campaign", 0, type=int)
+    return form
+
+
+def _handle_person_form(person):
+    form = _person_form(person)
+    blocked = False
+    if form.validate_on_submit():
+        duplicate = find_duplicate(form.email.data, form.phone.data, exclude=person)
+        if duplicate:
+            form.email.errors = [f"{duplicate.name} already has this email or phone number."]
+        else:
+            target = person or Person()
+            for field in ("name", "job_title", "email", "phone", "linkedin_url", "notes",
+                          "source_detail", "obtained_on", "do_not_contact"):  # fmt: skip
+                setattr(target, field, form[field].data)
+            target.source = Source[form.source.data]
+            target.campaign_id = form.campaign_id.data or None
+            target.organization_id = form.organization_id.data or None
+            with db.session.no_autoflush:
+                name = form.new_organization.data
+                if name:
+                    target.organization = organization_by_name(name) or Organization(
+                        name=name, code=make_code(name)
+                    )
+                try:
+                    save_person(target, contacted_me=form.contacted_me.data)
+                    return redirect(url_for("crm.person_detail", person_id=target.id))
+                except BlockedError:
+                    db.session.rollback()
+                    blocked = True
+    return render_template("crm/person_form.html", form=form, person=person, blocked=blocked)
+
+
+@crm_bp.route("/people/new", methods=["GET", "POST"])
+def person_new():
+    return _handle_person_form(None)
+
+
+@crm_bp.route("/people/<int:person_id>/edit", methods=["GET", "POST"])
+def person_edit(person_id):
+    return _handle_person_form(db.get_or_404(Person, person_id))
+
+
+def _render_person(person, contact_form=None):
+    days = settings().prospect_review_days
+    if contact_form is None:
+        contact_form = ContactForm(
+            formdata=None, next_step=person.next_step, next_step_on=person.next_step_on
+        )
+    return render_template(
+        "crm/person.html",
+        person=person,
+        steps=guidance(person),
+        channels=[(c, person.permission(c), *person.may_contact(c)) for c in Channel],
+        statuses=PermissionStatus,
+        contact_form=contact_form,
+        keep_form=KeepForm(formdata=None),
+        request_form=RequestForm(formdata=None),
+        flag=flag_text(person, days),
+        review_on=review_on(person, days),
+        erasure_kind=RequestKind.ERASURE,
+    )
+
+
+@crm_bp.route("/people/<int:person_id>")
+def person_detail(person_id):
+    return _render_person(db.get_or_404(Person, person_id))
+
+
+@crm_bp.route("/people/<int:person_id>/contact", methods=["POST"])
+def person_contact(person_id):
+    person = db.get_or_404(Person, person_id)
+    form = ContactForm()
+    if not form.validate_on_submit():
+        return _render_person(person, form)
+    if form.note.data and not form.on.data:
+        form.on.data = today()
+    log_contact(
+        person,
+        form.on.data,
+        Channel[form.channel.data] if form.channel.data else None,
+        form.note.data,
+        form.next_step.data,
+        form.next_step_on.data,
+        form.informed.data,
+    )
+    flash("Saved.")
+    return redirect(url_for("crm.person_detail", person_id=person.id))
 
 
 # --- Organizations ---------------------------------------------------------
 
 
 @crm_bp.route("/organizations")
-@login_required
 def organization_list():
-    search = request.args.get("search", "").strip()
-
-    query = Organization.query
-    if search:
-        query = query.filter(Organization.name.ilike(f"%{search}%"))
-    organizations = query.order_by(Organization.name).all()
-
-    template = (
-        "crm/partials/_organization_table.html"
-        if request.headers.get("HX-Request")
-        else "crm/organizations/list.html"
+    return render_template(
+        "crm/organizations.html",
+        organizations=Organization.query.order_by(Organization.name).all(),
     )
-    return render_template(template, organizations=organizations, search=search)
-
-
-@crm_bp.route("/organizations/new", methods=["GET", "POST"])
-@login_required
-def organization_create():
-    form = OrganizationForm()
-    if form.validate_on_submit():
-        organization = Organization(
-            name=form.name.data.strip(),
-            website=form.website.data.strip() or None,
-            notes=form.notes.data.strip() or None,
-        )
-        db.session.add(organization)
-        try:
-            db.session.commit()
-        except IntegrityError:
-            db.session.rollback()
-            form.name.errors.append("An organization with this name already exists.")
-        else:
-            flash(f"Created {organization.name}.", "success")
-            return redirect(url_for("crm.organization_detail", organization_id=organization.id))
-
-    return render_template("crm/organizations/form.html", form=form, organization=None)
 
 
 @crm_bp.route("/organizations/<int:organization_id>")
-@login_required
 def organization_detail(organization_id):
-    organization = Organization.query.get_or_404(organization_id)
-    return render_template("crm/organizations/detail.html", organization=organization)
+    return render_template(
+        "crm/organization.html", organization=db.get_or_404(Organization, organization_id)
+    )
+
+
+def _handle_organization_form(organization):
+    form = OrganizationForm(obj=organization)
+    if form.validate_on_submit():
+        same_name = organization_by_name(form.name.data)
+        code = form.code.data.upper() or (organization.code if organization else None)
+        same_code = code and Organization.query.filter_by(code=code).first()
+        if same_name and same_name is not organization:
+            form.name.errors = ["There is already an organization with this name."]
+        elif same_code and same_code is not organization:
+            form.code.errors = [f"{same_code.name} already uses this code."]
+        else:
+            form.code.data = code or make_code(form.name.data)
+            organization = organization or Organization()
+            form.populate_obj(organization)
+            db.session.add(organization)
+            db.session.commit()
+            return redirect(
+                url_for("crm.organization_detail", organization_id=organization.id)
+            )
+    return render_template("crm/organization_form.html", form=form, organization=organization)
+
+
+@crm_bp.route("/organizations/new", methods=["GET", "POST"])
+def organization_new():
+    return _handle_organization_form(None)
 
 
 @crm_bp.route("/organizations/<int:organization_id>/edit", methods=["GET", "POST"])
-@login_required
 def organization_edit(organization_id):
-    organization = Organization.query.get_or_404(organization_id)
-    form = OrganizationForm(obj=organization)
-    if form.validate_on_submit():
-        organization.name = form.name.data.strip()
-        organization.website = form.website.data.strip() or None
-        organization.notes = form.notes.data.strip() or None
-        try:
-            db.session.commit()
-        except IntegrityError:
-            db.session.rollback()
-            form.name.errors.append("An organization with this name already exists.")
-        else:
-            flash(f"Updated {organization.name}.", "success")
-            return redirect(url_for("crm.organization_detail", organization_id=organization.id))
-
-    return render_template("crm/organizations/form.html", form=form, organization=organization)
+    return _handle_organization_form(db.get_or_404(Organization, organization_id))
 
 
 @crm_bp.route("/organizations/<int:organization_id>/delete", methods=["POST"])
-@login_required
 def organization_delete(organization_id):
-    organization = Organization.query.get_or_404(organization_id)
-    linked_people = Person.query.filter_by(organization_id=organization.id).count()
-    if linked_people:
-        flash(
-            f"Cannot delete {organization.name}: {linked_people} "
-            "person(s) still reference it.",
-            "error",
-        )
+    organization = db.get_or_404(Organization, organization_id)
+    if organization.people:
+        flash("Move or erase the people of this organization first.", "error")
         return redirect(url_for("crm.organization_detail", organization_id=organization.id))
-
     db.session.delete(organization)
     db.session.commit()
-    flash(f"Deleted {organization.name}.", "success")
+    flash(f"{organization.name} was deleted.")
     return redirect(url_for("crm.organization_list"))
 
 
-# --- People ------------------------------------------------------------
+# --- Campaigns -------------------------------------------------------------
 
 
-@crm_bp.route("/people")
-@login_required
-def person_list():
-    search = request.args.get("search", "").strip()
-    status = request.args.get("qualification_status", "").strip()
-    contactable_only = request.args.get("contactable_only") == "1"
-
-    query = Person.contactable() if contactable_only else Person.query
-
-    if search:
-        like = f"%{search}%"
-        query = query.filter(or_(Person.name.ilike(like), Person.email.ilike(like)))
-
-    if status:
-        try:
-            query = query.filter(Person.qualification_status == QualificationStatus(status))
-        except ValueError:
-            status = ""
-
-    people = query.order_by(Person.name).all()
-
-    template = (
-        "crm/partials/_person_table.html"
-        if request.headers.get("HX-Request")
-        else "crm/people/list.html"
-    )
+@crm_bp.route("/campaigns")
+def campaign_list():
     return render_template(
-        template,
-        people=people,
-        search=search,
-        status=status,
-        contactable_only=contactable_only,
-        statuses=list(QualificationStatus),
+        "crm/campaigns.html",
+        campaigns=Campaign.query.order_by(Campaign.starts_on.desc(), Campaign.name).all(),
     )
 
 
-@crm_bp.route("/people/new", methods=["GET", "POST"])
-@login_required
-def person_create():
-    form = PersonForm()
-    _populate_organization_choices(form)
+def _handle_campaign_form(campaign):
+    form = CampaignForm(obj=campaign)
     if form.validate_on_submit():
-        person = Person(
-            name=form.name.data.strip(),
-            email=form.email.data.strip() or None,
-            phone=form.phone.data.strip() or None,
-            organization_id=form.organization_id.data,
-            qualification_status=QualificationStatus(form.qualification_status.data),
-            permission_to_contact=form.permission_to_contact.data,
-        )
-        db.session.add(person)
-        db.session.commit()
-        flash(f"Created {person.name}.", "success")
-        return redirect(url_for("crm.person_detail", person_id=person.id))
-
-    return render_template("crm/people/form.html", form=form, person=None)
+        existing = Campaign.query.filter_by(name=form.name.data).first()
+        if existing and existing is not campaign:
+            form.name.errors = ["There is already a campaign with this name."]
+        else:
+            campaign = campaign or Campaign()
+            form.populate_obj(campaign)
+            db.session.add(campaign)
+            db.session.commit()
+            return redirect(url_for("crm.campaign_list"))
+    return render_template("crm/campaign_form.html", form=form, campaign=campaign)
 
 
-@crm_bp.route("/people/<int:person_id>")
-@login_required
-def person_detail(person_id):
-    person = Person.query.get_or_404(person_id)
-    return render_template("crm/people/detail.html", person=person)
+@crm_bp.route("/campaigns/new", methods=["GET", "POST"])
+def campaign_new():
+    return _handle_campaign_form(None)
 
 
-@crm_bp.route("/people/<int:person_id>/edit", methods=["GET", "POST"])
-@login_required
-def person_edit(person_id):
-    person = Person.query.get_or_404(person_id)
-    form = PersonForm(obj=person, qualification_status=person.qualification_status.value)
-    _populate_organization_choices(form)
-    if form.validate_on_submit():
-        person.name = form.name.data.strip()
-        person.email = form.email.data.strip() or None
-        person.phone = form.phone.data.strip() or None
-        person.organization_id = form.organization_id.data
-        person.qualification_status = QualificationStatus(form.qualification_status.data)
-        person.permission_to_contact = form.permission_to_contact.data
-        db.session.commit()
-        flash(f"Updated {person.name}.", "success")
-        return redirect(url_for("crm.person_detail", person_id=person.id))
-
-    return render_template("crm/people/form.html", form=form, person=person)
+@crm_bp.route("/campaigns/<int:campaign_id>/edit", methods=["GET", "POST"])
+def campaign_edit(campaign_id):
+    return _handle_campaign_form(db.get_or_404(Campaign, campaign_id))
 
 
-@crm_bp.route("/people/<int:person_id>/qualification", methods=["POST"])
-@login_required
-def person_update_qualification(person_id):
-    person = Person.query.get_or_404(person_id)
-    value = request.form.get("qualification_status", "")
-    try:
-        person.qualification_status = QualificationStatus(value)
-    except ValueError:
-        abort(400)
-
+@crm_bp.route("/campaigns/<int:campaign_id>/delete", methods=["POST"])
+def campaign_delete(campaign_id):
+    """People stay; they only lose the link to the campaign."""
+    campaign = db.get_or_404(Campaign, campaign_id)
+    db.session.delete(campaign)
     db.session.commit()
-    return render_template(
-        "crm/partials/_person_row.html", person=person, statuses=list(QualificationStatus)
+    flash(f"{campaign.name} was deleted. Its people are still here.")
+    return redirect(url_for("crm.campaign_list"))
+
+
+# --- Import and export -----------------------------------------------------
+
+
+@crm_bp.route("/files")
+def files():
+    return render_template("crm/files.html")
+
+
+@crm_bp.route("/files/<any(people, organizations):kind>.csv")
+def export(kind):
+    data = csv_io.export_people() if kind == "people" else csv_io.export_organizations()
+    return Response(
+        data,
+        mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={kind}-{today()}.csv"},
     )
 
 
-@crm_bp.route("/people/<int:person_id>/promote", methods=["POST"])
-@login_required
-def person_promote(person_id):
-    person = Person.query.get_or_404(person_id)
-    try:
-        lead = promote_to_lead(person)
-    except PromotionError as exc:
-        if request.headers.get("HX-Request"):
-            return render_template(
-                "crm/partials/_promote_widget.html", person=person, error=str(exc)
-            )
-        flash(str(exc), "error")
-        return redirect(url_for("crm.person_detail", person_id=person.id))
-
-    if request.headers.get("HX-Request"):
-        response = make_response("", 200)
-        response.headers["HX-Redirect"] = url_for("crm.lead_detail", lead_id=lead.id)
-        return response
-
-    flash(f"Promoted {person.name} to a lead.", "success")
-    return redirect(url_for("crm.lead_detail", lead_id=lead.id))
-
-
-# --- Leads -------------------------------------------------------------
-
-
-@crm_bp.route("/leads")
-@login_required
-def lead_list():
-    search = request.args.get("search", "").strip()
-    status = request.args.get("status", "").strip()
-
-    query = Lead.query.join(Person, Lead.person_id == Person.id).outerjoin(
-        Organization, Person.organization_id == Organization.id
-    )
-    if search:
-        like = f"%{search}%"
-        query = query.filter(or_(Person.name.ilike(like), Organization.name.ilike(like)))
-    if status:
+@crm_bp.route("/files/import/<any(people, organizations):kind>", methods=["GET", "POST"])
+def import_file(kind):
+    people = kind == "people"
+    form = ImportForm()
+    form.load_choices()
+    if not people:
+        del form.source, form.source_detail, form.obtained_on, form.campaign_id
+    preview, content = None, form.content.data or ""
+    if form.is_submitted():
+        upload = form.file.data
         try:
-            query = query.filter(Lead.status == LeadStatus(status))
-        except ValueError:
-            status = ""
-
-    leads = query.order_by(Lead.created_at.desc()).all()
-
-    template = (
-        "crm/partials/_lead_table.html"
-        if request.headers.get("HX-Request")
-        else "crm/leads/list.html"
-    )
-    return render_template(
-        template, leads=leads, search=search, status=status, statuses=list(LeadStatus)
-    )
-
-
-@crm_bp.route("/leads/<int:lead_id>", methods=["GET", "POST"])
-@login_required
-def lead_detail(lead_id):
-    lead = Lead.query.get_or_404(lead_id)
-    form = LeadDiscoveryForm(obj=lead)
-    if form.validate_on_submit():
-        lead.source = form.source.data.strip() or None
-        lead.timeline = form.timeline.data.strip() or None
-        lead.budget_range = form.budget_range.data.strip() or None
-        lead.pain_points = form.pain_points.data.strip() or None
-        lead.discovery_notes = form.discovery_notes.data.strip() or None
-        db.session.commit()
-        flash("Updated discovery notes.", "success")
-        return redirect(url_for("crm.lead_detail", lead_id=lead.id))
-
-    proposal_offers = {
-        proposal.id: _offers_for_proposal(proposal) for proposal in lead.proposals
-    }
-    return render_template(
-        "crm/leads/detail.html",
-        lead=lead,
-        form=form,
-        proposal_offers=proposal_offers,
-        won_project=project_for_lead(lead),
-    )
-
-
-@crm_bp.route("/leads/<int:lead_id>/close", methods=["POST"])
-@login_required
-def lead_close(lead_id):
-    lead = Lead.query.get_or_404(lead_id)
-    try:
-        close_lead(lead)
-    except LeadStateError as exc:
-        if request.headers.get("HX-Request"):
-            return render_template("crm/partials/_lead_status_block.html", lead=lead, error=str(exc))
-        flash(str(exc), "error")
-        return redirect(url_for("crm.lead_detail", lead_id=lead.id))
-
-    if request.headers.get("HX-Request"):
-        return render_template("crm/partials/_lead_status_block.html", lead=lead)
-
-    flash("Lead marked as LOST.", "success")
-    return redirect(url_for("crm.lead_detail", lead_id=lead.id))
-
-
-# --- Pipeline board (read-only) -----------------------------------------
-
-
-def _lead_age_days(created_at):
-    now = datetime.now(timezone.utc)
-    if created_at.tzinfo is None:  # SQLite returns naive datetimes
-        now = now.replace(tzinfo=None)
-    return (now - created_at).days
-
-
-def _pipeline_columns():
-    """Card data for every lead in a constant three queries — one for leads
-    (person+org eager-loaded), one for proposal titles, one for open offers.
-    Never one query per card."""
-    leads = (
-        Lead.query.options(joinedload(Lead.person).joinedload(Person.organization))
-        .order_by(Lead.created_at.desc())
-        .all()
-    )
-
-    latest_proposal_title = {}
-    for lead_id, title in (
-        db.session.query(Proposal.lead_id, Proposal.title).order_by(Proposal.id).all()
-    ):
-        latest_proposal_title[lead_id] = title  # ordered by id: last one wins
-
-    open_offer_status = {}
-    for lead_id, status in (
-        db.session.query(Proposal.lead_id, Offer.status)
-        .join(ProposalVersion, ProposalVersion.proposal_id == Proposal.id)
-        .join(Offer, Offer.proposal_version_id == ProposalVersion.id)
-        .filter(Offer.status.in_((OfferStatus.DRAFT, OfferStatus.SENT)))
-        .all()
-    ):
-        open_offer_status[lead_id] = status
-
-    columns = {status: [] for status in LeadStatus}
-    for lead in leads:
-        columns[lead.status].append(
-            {
-                "lead": lead,
-                "proposal_title": latest_proposal_title.get(lead.id),
-                "open_offer_status": open_offer_status.get(lead.id),
-                "age_days": _lead_age_days(lead.created_at),
-            }
-        )
-    return columns
-
-
-@crm_bp.route("/pipeline")
-@login_required
-def pipeline():
-    focus = request.args.get("status", "").strip()
-    try:
-        focus_status = LeadStatus(focus) if focus else None
-    except ValueError:
-        focus_status = None
-    show_closed = request.args.get("show_closed") == "1"
-
-    return render_template(
-        "crm/pipeline.html",
-        columns=_pipeline_columns(),
-        statuses=list(LeadStatus),
-        focus_status=focus_status,
-        show_closed=show_closed,
-    )
-
-
-# --- Proposals -----------------------------------------------------------
-
-
-def _to_decimal(value):
-    value = (value or "").strip()
-    return Decimal(value) if value else None
-
-
-def _estimation_fields_from_form(form):
-    return {
-        "pricing_model": PricingModel(form.pricing_model.data),
-        "fixed_price": _to_decimal(form.fixed_price.data),
-        "rate_amount": _to_decimal(form.rate_amount.data),
-        "rate_unit": RateUnit(form.rate_unit.data) if form.rate_unit.data else None,
-        "estimated_units": _to_decimal(form.estimated_units.data),
-        "additional_rate": _to_decimal(form.additional_rate.data),
-    }
-
-
-def _estimation_form_for(version):
-    estimation = version.estimation
-    if estimation is None:
-        return EstimationForm(pricing_model=PricingModel.FIXED.value)
-
-    def s(value):
-        return "" if value is None else str(value)
-
-    return EstimationForm(
-        pricing_model=estimation.pricing_model.value,
-        fixed_price=s(estimation.fixed_price),
-        rate_amount=s(estimation.rate_amount),
-        rate_unit=estimation.rate_unit.value if estimation.rate_unit else "",
-        estimated_units=s(estimation.estimated_units),
-        additional_rate=s(estimation.additional_rate),
-    )
-
-
-@crm_bp.route("/leads/<int:lead_id>/proposals/new", methods=["GET", "POST"])
-@login_required
-def proposal_create(lead_id):
-    lead = Lead.query.get_or_404(lead_id)
-    form = ProposalForm()
-    error = None
-
-    if form.validate_on_submit():
-        try:
-            proposal = create_proposal(
-                lead, form.title.data.strip(), form.content.data, current_user
-            )
-        except ProposalError as exc:
-            error = str(exc)
-        else:
-            if request.headers.get("HX-Request"):
-                response = make_response("", 200)
-                response.headers["HX-Redirect"] = url_for(
-                    "crm.proposal_detail", proposal_id=proposal.id
+            if upload:
+                content = csv_io.decode(upload.read())
+            if not content:
+                form.file.errors = ["Choose a CSV file."]
+            elif form.validate():
+                if request.form.get("confirm") and not upload:
+                    if people:
+                        count = csv_io.import_people(
+                            content,
+                            Source[form.source.data],
+                            form.source_detail.data,
+                            form.obtained_on.data,
+                            db.session.get(Campaign, form.campaign_id.data),
+                        )
+                    else:
+                        count = csv_io.import_organizations(content)
+                    flash(f"Added {count} {'people' if people else 'organizations'}.")
+                    return redirect(url_for(f"crm.{'person' if people else 'organization'}_list"))
+                preview = (
+                    csv_io.preview_people(content)
+                    if people
+                    else csv_io.preview_organizations(content)
                 )
-                return response
-            flash(f"Created proposal {proposal.title}.", "success")
-            return redirect(url_for("crm.proposal_detail", proposal_id=proposal.id))
-
-    if request.headers.get("HX-Request"):
-        return render_template(
-            "crm/partials/_proposal_form_fields.html", form=form, lead=lead, error=error
-        )
-    return render_template("crm/proposals/form.html", form=form, lead=lead, error=error)
-
-
-@crm_bp.route("/proposals/<int:proposal_id>")
-@login_required
-def proposal_detail(proposal_id):
-    proposal = Proposal.query.get_or_404(proposal_id)
-    version = proposal.versions[-1]
+        except csv_io.CsvError as error:
+            form.file.errors = [str(error)]
     return render_template(
-        "crm/proposals/detail.html",
-        proposal=proposal,
-        version=version,
-        estimation_form=_estimation_form_for(version),
-        locked=_is_locked(version),
-        open_offer=_open_offer_for_lead(proposal.lead),
-        offers=_offers_for_proposal(proposal),
+        "crm/import.html", form=form, kind=kind, preview=preview, content=content
     )
-
-
-@crm_bp.route("/proposals/<int:proposal_id>/versions/<int:version_number>")
-@login_required
-def proposal_version_detail(proposal_id, version_number):
-    proposal = Proposal.query.get_or_404(proposal_id)
-    version = ProposalVersion.query.filter_by(
-        proposal_id=proposal.id, version_number=version_number
-    ).first_or_404()
-
-    template = (
-        "crm/partials/_version_pane.html"
-        if request.headers.get("HX-Request")
-        else "crm/proposals/detail.html"
-    )
-    return render_template(
-        template,
-        proposal=proposal,
-        version=version,
-        estimation_form=_estimation_form_for(version),
-        locked=_is_locked(version),
-        open_offer=_open_offer_for_lead(proposal.lead),
-        offers=_offers_for_proposal(proposal),
-    )
-
-
-@crm_bp.route("/proposals/<int:proposal_id>/revise", methods=["GET", "POST"])
-@login_required
-def proposal_revise(proposal_id):
-    proposal = Proposal.query.get_or_404(proposal_id)
-    source_number = request.args.get("from", type=int)
-    source_version = None
-    if source_number:
-        source_version = ProposalVersion.query.filter_by(
-            proposal_id=proposal.id, version_number=source_number
-        ).first()
-    if source_version is None:
-        source_version = proposal.versions[-1]
-
-    if request.method == "GET":
-        form = ProposalVersionForm(content=source_version.content)
-    else:
-        form = ProposalVersionForm()
-    error = None
-
-    if form.validate_on_submit():
-        try:
-            version = add_version(
-                proposal,
-                form.content.data,
-                current_user,
-                copy_estimation=form.copy_estimation.data,
-            )
-        except ProposalError as exc:
-            error = str(exc)
-        else:
-            if request.headers.get("HX-Request"):
-                response = make_response("", 200)
-                response.headers["HX-Redirect"] = url_for(
-                    "crm.proposal_version_detail",
-                    proposal_id=proposal.id,
-                    version_number=version.version_number,
-                )
-                return response
-            flash(f"Created version {version.version_number}.", "success")
-            return redirect(
-                url_for(
-                    "crm.proposal_version_detail",
-                    proposal_id=proposal.id,
-                    version_number=version.version_number,
-                )
-            )
-
-    context = {
-        "proposal": proposal,
-        "form": form,
-        "source_version": source_version,
-        "error": error,
-    }
-    if request.headers.get("HX-Request"):
-        return render_template("crm/partials/_revise_form_fields.html", **context)
-    return render_template("crm/proposals/revise_form.html", **context)
-
-
-@crm_bp.route("/proposal-versions/<int:version_id>/estimation-fields")
-@login_required
-def estimation_fields_partial(version_id):
-    version = ProposalVersion.query.get_or_404(version_id)
-    pricing_model = request.args.get("pricing_model", PricingModel.FIXED.value)
-    form = EstimationForm(pricing_model=pricing_model)
-    return render_template(
-        "crm/partials/_estimation_fields.html", form=form, pricing_model=pricing_model
-    )
-
-
-@crm_bp.route("/proposal-versions/<int:version_id>/estimation", methods=["POST"])
-@login_required
-def estimation_set(version_id):
-    version = ProposalVersion.query.get_or_404(version_id)
-    form = EstimationForm()
-    error = None
-
-    if form.validate_on_submit():
-        try:
-            set_estimation(version, **_estimation_fields_from_form(form))
-        except (EstimationValidationError, EstimationLockedError) as exc:
-            error = str(exc)
-    else:
-        error = "; ".join(
-            f"{field}: {', '.join(errs)}" for field, errs in form.errors.items()
-        )
-
-    proposal = version.proposal
-    if request.headers.get("HX-Request"):
-        return render_template(
-            "crm/partials/_estimation_panel.html",
-            proposal=proposal,
-            version=version,
-            estimation_form=form,
-            error=error,
-            locked=_is_locked(version),
-        )
-
-    if error:
-        flash(error, "error")
-    else:
-        flash("Estimation saved.", "success")
-    return redirect(
-        url_for(
-            "crm.proposal_version_detail",
-            proposal_id=proposal.id,
-            version_number=version.version_number,
-        )
-    )
-
-
-# --- Offers --------------------------------------------------------------
-
-
-@crm_bp.route("/proposal-versions/<int:version_id>/offer", methods=["POST"])
-@login_required
-def offer_create(version_id):
-    version = ProposalVersion.query.get_or_404(version_id)
-    error = None
-    try:
-        offer = create_offer(version)
-    except (OfferStateError, OfferConflictError) as exc:
-        error = str(exc)
-    else:
-        if request.headers.get("HX-Request"):
-            response = make_response("", 200)
-            response.headers["HX-Redirect"] = url_for("crm.offer_detail", offer_id=offer.id)
-            return response
-        flash(f"Created offer for version {version.version_number}.", "success")
-        return redirect(url_for("crm.offer_detail", offer_id=offer.id))
-
-    if request.headers.get("HX-Request"):
-        return render_template(
-            "crm/partials/_create_offer_widget.html",
-            version=version,
-            open_offer=_open_offer_for_lead(version.proposal.lead),
-            error=error,
-        )
-    flash(error, "error")
-    return redirect(
-        url_for(
-            "crm.proposal_version_detail",
-            proposal_id=version.proposal_id,
-            version_number=version.version_number,
-        )
-    )
-
-
-@crm_bp.route("/offers/<int:offer_id>")
-@login_required
-def offer_detail(offer_id):
-    offer = Offer.query.get_or_404(offer_id)
-    project = project_for_offer(offer) if offer.status == OfferStatus.ACCEPTED else None
-    return render_template("crm/offers/detail.html", offer=offer, project=project)
-
-
-@crm_bp.route("/offers/<int:offer_id>/send", methods=["POST"])
-@login_required
-def offer_send(offer_id):
-    offer = Offer.query.get_or_404(offer_id)
-    error = None
-    try:
-        send_offer(offer)
-    except OfferStateError as exc:
-        error = str(exc)
-
-    if request.headers.get("HX-Request"):
-        return render_template("crm/partials/_offer_status_block.html", offer=offer, error=error)
-    if error:
-        flash(error, "error")
-    else:
-        flash("Offer sent.", "success")
-    return redirect(url_for("crm.offer_detail", offer_id=offer.id))
-
-
-@crm_bp.route("/offers/<int:offer_id>/deny", methods=["POST"])
-@login_required
-def offer_deny(offer_id):
-    offer = Offer.query.get_or_404(offer_id)
-    error = None
-    try:
-        deny_offer(offer)
-    except OfferStateError as exc:
-        error = str(exc)
-
-    if request.headers.get("HX-Request"):
-        return render_template("crm/partials/_offer_status_block.html", offer=offer, error=error)
-    if error:
-        flash(error, "error")
-    else:
-        flash("Offer denied.", "success")
-    return redirect(url_for("crm.offer_detail", offer_id=offer.id))
-
-
-@crm_bp.route("/offers/<int:offer_id>/accept", methods=["POST"])
-@login_required
-def offer_accept(offer_id):
-    offer = Offer.query.get_or_404(offer_id)
-    error = None
-    show_org_prompt = False
-    try:
-        project = accept_offer(offer, current_user)
-    except OrganizationRequiredError as exc:
-        error = str(exc)
-        show_org_prompt = True
-    except OfferStateError as exc:
-        error = str(exc)
-    else:
-        if request.headers.get("HX-Request"):
-            response = make_response("", 200)
-            response.headers["HX-Redirect"] = url_for(
-                "projects.project_detail", project_id=project.id
-            )
-            return response
-        flash("Offer accepted — project created.", "success")
-        return redirect(url_for("projects.project_detail", project_id=project.id))
-
-    if request.headers.get("HX-Request"):
-        return render_template(
-            "crm/partials/_offer_status_block.html",
-            offer=offer,
-            error=error,
-            show_org_prompt=show_org_prompt,
-        )
-    flash(error, "error")
-    return redirect(url_for("crm.offer_detail", offer_id=offer.id))

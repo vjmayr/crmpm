@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% from "macros.html" import title, field, errors, card, link, input, primary, secondary, badge, csrf %}
+{% block title %}{{ person.name }}{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+        {{ title(person.name) }}
+        <p class="mt-1 text-stone-600">
+            {{ person.job_title }}{% if person.organization %}{{ ' at ' if person.job_title }}<a class="{{ link }}" href="{{ url_for('crm.organization_detail', organization_id=person.organization.id) }}">{{ person.organization.name }}</a>{% endif %}
+        </p>
+        <p class="mt-2 space-x-1">{% if person.do_not_contact %}{{ badge('Do not contact', 'red') }}{% endif %}{% if flag %}{{ badge('Flagged for review', 'red') }}{% endif %}</p>
+    </div>
+    <a class="{{ secondary }}" href="{{ url_for('crm.person_edit', person_id=person.id) }}">Edit</a>
+</div>
+
+<section class="mt-6 rounded-lg border border-teal-200 bg-teal-50 p-5">
+    <h2 class="font-semibold text-teal-900">What to do next</h2>
+    <ul class="mt-2 space-y-1">
+        {% for urgent, text, anchor in steps %}
+        <li><a class="{{ link }} {{ 'font-medium' if urgent }}" href="#{{ anchor }}">{{ text }}</a></li>
+        {% else %}
+        <li class="text-teal-900">{% if person.next_step_on %}Nothing right now. Next: {{ person.next_step }} on {{ person.next_step_on|day }}.{% else %}Nothing right now.{% endif %}</li>
+        {% endfor %}
+    </ul>
+</section>
+
+<div class="mt-4 grid gap-4 lg:grid-cols-2 items-start">
+    <div class="space-y-4">
+        <section id="contact" class="{{ card }}">
+            <h2 class="font-semibold mb-3">Contact and next step</h2>
+            <form method="post" action="{{ url_for('crm.person_contact', person_id=person.id) }}" class="space-y-4">
+                {{ contact_form.hidden_tag() }}
+                <div class="grid gap-4 sm:grid-cols-2">
+                    {{ field(contact_form.on, 'Leave empty if you only plan ahead.') }}{{ field(contact_form.channel) }}
+                </div>
+                {{ field(contact_form.note) }}
+                {% if not person.informed_on %}{{ field(contact_form.informed) }}{% endif %}
+                <div class="grid gap-4 sm:grid-cols-2">{{ field(contact_form.next_step) }}{{ field(contact_form.next_step_on) }}</div>
+                <button class="{{ primary }}">Save</button>
+            </form>
+        </section>
+        <section class="{{ card }}">
+            <h2 class="font-semibold mb-3">Notes</h2>
+            <p class="whitespace-pre-line">{{ person.notes or 'No notes yet.' }}</p>
+        </section>
+        <section class="{{ card }}">
+            <h2 class="font-semibold mb-3">Details</h2>
+            <dl class="grid grid-cols-[9rem_1fr] gap-y-2">
+                <dt class="text-stone-500">Email</dt><dd>{% if person.email %}<a class="{{ link }}" href="mailto:{{ person.email }}">{{ person.email }}</a>{% else %}—{% endif %}</dd>
+                <dt class="text-stone-500">Phone</dt><dd>{{ person.phone or '—' }}</dd>
+                <dt class="text-stone-500">LinkedIn</dt><dd class="break-all">{% if person.linkedin_url.startswith(('https://', 'http://')) %}<a class="{{ link }}" href="{{ person.linkedin_url }}" rel="noreferrer">{{ person.linkedin_url }}</a>{% else %}{{ person.linkedin_url or '—' }}{% endif %}</dd>
+                <dt class="text-stone-500">Campaign</dt><dd>{{ person.campaign.name if person.campaign else '—' }}</dd>
+                <dt class="text-stone-500">Source</dt><dd>{{ person.source.value }}{{ ', ' ~ person.source_detail if person.source_detail }}, {{ person.obtained_on|day }}</dd>
+                <dt class="text-stone-500">Informed</dt><dd>{{ person.informed_on|day if person.informed_on else 'Not yet' }}</dd>
+                <dt class="text-stone-500">Last contact</dt><dd>{{ person.last_contact_on|day }}</dd>
+            </dl>
+        </section>
+    </div>
+
+    <div class="space-y-4">
+        <section id="permissions" class="{{ card }}">
+            <h2 class="font-semibold">May I advertise to them?</h2>
+            <p class="text-stone-500">Answering someone who wrote to you is always fine.</p>
+            <ul class="mt-3 divide-y divide-stone-100">
+                {% for channel, entry, allowed, why in channels %}
+                <li class="py-3">
+                    <p>{{ badge('Yes' if allowed else 'No', 'teal' if allowed else 'stone') }} <span class="font-medium">{{ channel.value }}</span> <span class="text-stone-600">{{ why }}</span></p>
+                    <details class="mt-1">
+                        <summary class="cursor-pointer text-teal-800">Change</summary>
+                        <form method="post" action="{{ url_for('privacy.permission', person_id=person.id) }}" class="mt-2 grid gap-2 sm:grid-cols-[9rem_1fr_auto]">
+                            {{ csrf() }}<input type="hidden" name="channel" value="{{ channel.name }}">
+                            <select aria-label="{{ channel.value }} permission" class="{{ input }}" name="status">{% for s in statuses %}<option value="{{ s.name }}" {{ 'selected' if (entry.status if entry else statuses.UNKNOWN) == s }}>{{ s.value }}</option>{% endfor %}</select>
+                            <input aria-label="How and when" class="{{ input }}" name="basis" maxlength="255" value="{{ entry.basis if entry else '' }}" placeholder="How and when, e.g. asked for my newsletter">
+                            <button class="{{ secondary }}">Save</button>
+                        </form>
+                    </details>
+                </li>
+                {% endfor %}
+            </ul>
+        </section>
+
+        <section id="requests" class="{{ card }}">
+            <h2 class="font-semibold">Privacy requests</h2>
+            <p class="text-stone-500">When the person asks something about their data, record it here. You have one month to answer.</p>
+            <ul class="mt-3 divide-y divide-stone-100">
+                {% for r in person.requests %}
+                <li class="py-3">
+                    <p><span class="font-medium">{{ r.kind.value }}</span>, received {{ r.received_on|day }}{% if r.closed_on %}, closed {{ r.closed_on|day }}: {{ r.outcome }}{% else %}, <span class="{{ 'text-red-700 font-medium' if r.due_on < today() }}">answer by {{ r.due_on|day }}</span>{% endif %}</p>
+                    {% if not r.closed_on %}
+                    {% if r.kind == erasure_kind %}<p class="mt-1 text-stone-600">Erase the person below, or note the legal reason for keeping the data.</p>{% endif %}
+                    <form method="post" action="{{ url_for('privacy.close_request', request_id=r.id) }}" class="mt-2 flex gap-2">
+                        {{ csrf() }}<input aria-label="Outcome" class="{{ input }}" name="outcome" maxlength="255" required placeholder="What did you do or answer?">
+                        <button class="{{ secondary }}">Close</button>
+                    </form>
+                    {% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+            <details class="mt-2">
+                <summary class="cursor-pointer text-teal-800">Record a request</summary>
+                <form method="post" action="{{ url_for('privacy.add_request', person_id=person.id) }}" class="mt-3 space-y-3">
+                    {{ request_form.hidden_tag() }}
+                    <div class="grid gap-3 sm:grid-cols-2">{{ field(request_form.kind) }}{{ field(request_form.received_on) }}</div>
+                    <button class="{{ secondary }}">Record</button>
+                </form>
+            </details>
+            <p class="mt-3"><a class="{{ link }}" href="{{ url_for('privacy.data_copy', person_id=person.id) }}">Download a copy of their data</a></p>
+        </section>
+
+        <section id="review" class="{{ card }}">
+            <h2 class="font-semibold">Keep or erase</h2>
+            {% if flag %}
+            <p class="mt-1 text-red-800">{{ flag }}</p>
+            {% else %}
+            <p class="mt-1 text-stone-600">Comes up for review on {{ review_on|day }} if nothing happens before.{% if person.keep_until %} Kept because: {{ person.keep_reason }}{% endif %}</p>
+            {% endif %}
+            <details class="mt-3" {{ 'open' if flag }}>
+                <summary class="cursor-pointer text-teal-800">Keep, with a reason</summary>
+                <form method="post" action="{{ url_for('privacy.keep', person_id=person.id) }}" class="mt-3 space-y-3">
+                    {{ keep_form.hidden_tag() }}
+                    {{ field(keep_form.reason) }}{{ field(keep_form.until) }}
+                    <button class="{{ secondary }}">Keep</button>
+                </form>
+            </details>
+            {% if not person.flagged_on %}
+            <details class="mt-3">
+                <summary class="cursor-pointer text-teal-800">Flag for review</summary>
+                <form method="post" action="{{ url_for('privacy.flag', person_id=person.id) }}" class="mt-3 flex gap-2">
+                    {{ csrf() }}<input aria-label="Reason for the flag" class="{{ input }}" name="reason" maxlength="255" required placeholder="Why?">
+                    <button class="{{ secondary }}">Flag</button>
+                </form>
+            </details>
+            {% endif %}
+            <p class="mt-4"><a class="text-red-700 underline underline-offset-2 hover:text-red-900" href="{{ url_for('privacy.erase', person_id=person.id) }}">Erase this person…</a></p>
+        </section>
+    </div>
+</div>
+{% endblock %}

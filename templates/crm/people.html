@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% from "macros.html" import title, input, link %}
+{% block title %}People{% endblock %}
+{% block content %}
+{{ title('People') }}
+<form class="mt-4 grid gap-3 sm:grid-cols-3" hx-get="{{ url_for('crm.person_list') }}" hx-target="#people"
+      hx-trigger="input delay:250ms, submit" hx-push-url="true">
+    <label><span class="block font-medium text-stone-700 mb-1">Search</span>
+        <input class="{{ input }}" type="search" name="q" value="{{ search }}" placeholder="Name, email or organization"></label>
+    <label><span class="block font-medium text-stone-700 mb-1">Show</span>
+        <select class="{{ input }}" name="view">{% for key, label in views.items() %}<option value="{{ key }}" {{ 'selected' if key == view }}>{{ label }}</option>{% endfor %}</select></label>
+    <label><span class="block font-medium text-stone-700 mb-1">Campaign</span>
+        <select class="{{ input }}" name="campaign"><option value="0">All</option>{% for c in campaigns %}<option value="{{ c.id }}" {{ 'selected' if c.id == campaign_id }}>{{ c.name }}</option>{% endfor %}</select></label>
+</form>
+<div id="people" class="mt-4">{% include "crm/partials/_people_table.html" %}</div>
+{% endblock %}

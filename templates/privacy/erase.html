@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% from "macros.html" import title, field, card, danger, secondary, link %}
+{% block title %}Erase {{ person.name }}{% endblock %}
+{% block content %}
+{{ title('Erase ' ~ person.name ~ '?', 'This removes their details, notes, permissions and requests. It cannot be undone.') }}
+<form method="post" class="mt-6 max-w-2xl {{ card }} space-y-5">
+    {{ form.hidden_tag() }}
+    {{ field(form.reason) }}
+    {% if can_block %}
+    {{ field(form.blocklist, 'Keeps a scrambled version of the email and phone number, without the name, so you get a warning if they are added again. Leave it off if they asked you to keep nothing at all.') }}
+    {% else %}
+    <p class="text-stone-600">The blocklist needs an email address or phone number, and there is none.</p>
+    {% endif %}
+    {% if only_member %}
+    {{ field(form.with_organization, person.name ~ ' is the only person at ' ~ person.organization.name ~ '. Tick this for a freelancer, whose organization is personal data too.') }}
+    {% elif person.organization and person.organization.notes %}
+    <p class="text-stone-600"><a class="{{ link }}" href="{{ url_for('crm.organization_detail', organization_id=person.organization.id) }}">{{ person.organization.name }}</a> has notes. Check that they don't mention this person.</p>
+    {% endif %}
+    <p class="text-stone-600">Copies in exported files, your mailbox and backups are not touched.</p>
+    <div class="flex gap-3">
+        <button class="{{ danger }}">Erase for good</button>
+        <a class="{{ secondary }}" href="{{ url_for('crm.person_detail', person_id=person.id) }}">Cancel</a>
+    </div>
+</form>
+{% endblock %}

@@ -1,0 +1,28 @@
+{% from "macros.html" import link, th, td, badge %}
+{% if rows %}
+<p class="mb-2 text-stone-500">{{ rows|length }} {{ 'person' if rows|length == 1 else 'people' }}</p>
+<div class="bg-white border border-stone-200 rounded-lg overflow-x-auto">
+<table class="w-full">
+    <thead><tr><th class="{{ th }}">Name</th><th class="{{ th }}">Organization</th><th class="{{ th }}">Next step</th><th class="{{ th }}">Last contact</th><th class="{{ th }}">Status</th></tr></thead>
+    <tbody>
+    {% for person, flag in rows %}
+    <tr>
+        <td class="{{ td }}"><a class="{{ link }}" href="{{ url_for('crm.person_detail', person_id=person.id) }}">{{ person.name }}</a><div class="text-stone-500">{{ person.job_title }}</div></td>
+        <td class="{{ td }}">{% if person.organization %}<a class="{{ link }}" href="{{ url_for('crm.organization_detail', organization_id=person.organization.id) }}">{{ person.organization.name }}</a>{% else %}—{% endif %}</td>
+        <td class="{{ td }}">{% if person.next_step_on %}{{ person.next_step }}<div class="{{ 'text-red-700' if person.next_step_on < today() else 'text-stone-500' }}">{{ person.next_step_on|day }}</div>{% else %}—{% endif %}</td>
+        <td class="{{ td }} whitespace-nowrap">{{ person.last_contact_on|day }}</td>
+        <td class="{{ td }} space-y-1">
+            {% if flag %}{{ badge('Flagged for review', 'red') }}{% endif %}
+            {% if person.do_not_contact %}{{ badge('Do not contact') }}{% endif %}
+            {% if person.inform_by %}{{ badge('Not yet informed', 'amber') }}{% endif %}
+        </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% elif filtered %}
+<p class="text-stone-600">Nobody matches this filter.</p>
+{% else %}
+<p class="text-stone-600">No people yet. <a class="{{ link }}" href="{{ url_for('crm.person_new') }}">Add the first one</a> or <a class="{{ link }}" href="{{ url_for('crm.import_file', kind='people') }}">import a list</a>.</p>
+{% endif %}
